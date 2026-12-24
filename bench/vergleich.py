@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Vergleicht Soryn und Chromium ohne Fenster: Zeit und Arbeitsspeicher (nur Linux).
 
-Aufruf: bench/vergleich.py [PFAD_ZU_CHROMIUM]
+Aufruf: bench/vergleich.py [PFAD_ZU_CHROMIUM] [WEITERE_SEITE.html ...]
+Soryn berechnet hier wie Chromium die ganze Seite.
 Speicher = Summe des PSS aller Prozesse, alle 2 ms abgetastet (Näherungswert).
 """
 import os, pathlib, statistics, subprocess, sys, tempfile, time
@@ -46,8 +47,9 @@ with tempfile.TemporaryDirectory() as tmp:
         f"<ul><li><a href='/a/{i}'>erster</a></li><li><b>zweiter</b></li></ul>"
         for i in range(25000)), encoding="utf-8")
     pages = {"kleine Seite": PAGE, "große Seite": large}
+    pages.update({p: pathlib.Path(p).resolve() for p in sys.argv[2:]})
     commands = lambda page: {
-        "Soryn": [str(ROOT / "target/release/soryn"), "--screenshot", f"{tmp}/s.png", str(page)],
+        "Soryn": [str(ROOT / "target/release/soryn"), "--screenshot-ganz", f"{tmp}/s.png", str(page)],
         "Chromium": [CHROMIUM, "--headless", "--no-sandbox", "--disable-gpu",
                      "--disable-background-networking", "--disable-component-update",
                      f"--user-data-dir={tmp}/profil", "--window-size=1000,700",

@@ -31,6 +31,21 @@ was Chromium kann. Die Zahlen sind der Vorsprung, den wir beim Ausbau halten
 wollen. Brave ist noch nicht gemessen. Eine sehr große Linkliste (auf 8 MB
 gekürzt) brauchte bis zu 149 MB; das ist die erste Baustelle.
 
+## Vergleich mit ganzer Seite (24.12.2026)
+
+Beide berechnen die ganze Seite, ohne Fenster, Median aus 5 Läufen. „Echte
+Seite“ ist eine lokale Kopie von pypi.org/project/requests (`bench/spiegeln.py`).
+
+| Seite | Soryn | Chromium 159 |
+| --- | --- | --- |
+| klein | 12 ms, 10 MB | 679 ms, 313 MB |
+| groß (ca. 6 MB) | 713 ms, 73 MB | 10,9 s, 1751 MB |
+| echt | 59 ms, 17 MB | 1,6 s, 408 MB |
+
+Soryn leistet dabei noch weniger: keine SVG-Symbole, keine Festbreitenschrift,
+die Reiter stehen untereinander, kein JavaScript. Die Zeiten enthalten den
+Programmstart, und der ist bei Chromium ein großer Teil.
+
 ## Experimente
 
 Jede Idee wird gemessen und nur behalten, wenn sie etwas bringt.
@@ -102,6 +117,8 @@ Speicher und Rechenzeit, Updates.
 ### 6. JavaScript
 Zuerst eine kleine vorhandene Engine (z. B. QuickJS), dann DOM-Schnittstellen.
 Spart Speicher, rechnet aber deutlich langsamer als die JS-Engine von Chrome.
+Der Werbeblocker ersetzt Werbeskripte dann durch leere lokale Attrappen, damit
+die Seite weiterläuft. Werbenetzwerken wird nie eine Anzeige vorgetäuscht.
 **Fertig, wenn:** einfache interaktive Seiten funktionieren.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
