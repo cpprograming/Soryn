@@ -31,6 +31,8 @@ Ohne Fenster in ein Bild rendern:
 
     cargo run --release -- --screenshot seite.png https://example.com
 
+Der Plan steht in [ROADMAP.md](ROADMAP.md).
+
 ## Stand
 
 Erstes Grundgerüst. Einfache Textseiten sind lesbar; JavaScript, Bilder,
