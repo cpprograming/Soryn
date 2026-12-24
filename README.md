@@ -32,8 +32,20 @@ Suche (DuckDuckGo) oder die Zahl eines Links, dann Enter.
 | --- | --- |
 | Zurück / vor | Alt+Pfeil links / rechts |
 | Neu laden | F5 oder Strg+R |
+| Werbeblocker aus/ein | Strg+B |
 | Scrollen | Mausrad, Pfeiltasten, Bild auf/ab, Pos1/Ende |
 | Beenden | Strg+Q |
+
+## Werbeblocker
+
+Ein paar Regeln sind eingebaut. Die großen offenen Listen EasyList und
+EasyPrivacy lädt dieser Befehl (gelegentlich wiederholen):
+
+    cargo run --release -- --filter-aktualisieren
+
+Eigene Regeln im selben Format kommen als `.txt`-Datei in denselben Ordner
+(Linux: `~/.config/soryn/filter`, Windows: `%APPDATA%\Soryn\filter`, macOS:
+`~/Library/Application Support/Soryn/filter`).
 
 Ohne Fenster in ein Bild rendern:
 

@@ -1,6 +1,7 @@
 //! Soryn: ein schlanker Webbrowser auf Basis der Noryx-Engine.
 
 mod browser;
+mod filter;
 mod load;
 mod trail;
 mod window;
@@ -13,8 +14,9 @@ fn main() -> ExitCode {
         [] => window::run("about:start"),
         ["--screenshot", file, address] => screenshot(file, address, false),
         ["--screenshot-ganz", file, address] => screenshot(file, address, true),
+        ["--filter-aktualisieren"] => filter::update(),
         [address] if !address.starts_with('-') => window::run(address),
-        _ => Err("Aufruf: soryn [ADRESSE] | soryn --screenshot[-ganz] BILD.png ADRESSE".into()),
+        _ => Err("Aufruf: soryn [ADRESSE] | soryn --screenshot[-ganz] BILD.png ADRESSE | soryn --filter-aktualisieren".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -30,7 +32,8 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
     const WIDTH: usize = 1000;
     const HEIGHT: usize = 700;
     let mut browser = browser::Browser::new();
-    browser.show(load::load(&load::parse_input(address)?)?);
+    let blocker = filter::Blocker::load();
+    browser.show(load::load(&load::parse_input(address)?, Some(&blocker))?);
     if all {
         browser.layout_all(WIDTH as f32);
     }

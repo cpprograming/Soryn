@@ -1,10 +1,12 @@
 //! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
 
 use crate::browser::{Browser, BAR};
+use crate::filter::Blocker;
 use crate::load::{self, Loaded};
 use crate::trail::Step;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -30,6 +32,7 @@ struct App {
     browser: Browser,
     screen: Option<Screen>,
     proxy: EventLoopProxy<Done>,
+    blocker: Arc<Blocker>,
     start: String,
     /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
     request: u64,
@@ -48,6 +51,7 @@ pub fn run(start: &str) -> Result<(), String> {
         browser: Browser::new(),
         screen: None,
         proxy: event_loop.create_proxy(),
+        blocker: Arc::new(Blocker::load()),
         start: start.to_string(),
         request: 0,
         mouse: (0.0, 0.0),
@@ -64,8 +68,9 @@ impl App {
         self.request += 1;
         self.browser.loading = true;
         let (request, proxy) = (self.request, self.proxy.clone());
+        let blocker = self.browser.blocking.then(|| self.blocker.clone());
         std::thread::spawn(move || {
-            let result = load::load(&url);
+            let result = load::load(&url, blocker.as_deref());
             // Schlägt nur fehl, wenn das Fenster schon zu ist.
             let _ = proxy.send_event(Done {
                 request,
@@ -172,6 +177,11 @@ impl App {
         match key.as_ref() {
             Key::Character("l") if command => self.browser.input = Some(String::new()),
             Key::Character("r") if command => self.reload(),
+            // Blocker aus- und einschalten, falls eine Seite kaputt aussieht.
+            Key::Character("b") if command => {
+                self.browser.blocking = !self.browser.blocking;
+                self.reload();
+            }
             Key::Character("q") if command => event_loop.exit(),
             Key::Named(NamedKey::F5) => self.reload(),
             _ if self.browser.input.is_some() => match key.as_ref() {

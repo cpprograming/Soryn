@@ -19,6 +19,9 @@ pub struct Browser {
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
     pub input: Option<String>,
     pub loading: bool,
+    /// Vom Blocker nicht geladene Dateien dieser Seite.
+    blocked: usize,
+    pub blocking: bool,
 }
 
 impl Browser {
@@ -32,12 +35,15 @@ impl Browser {
             trail: Trail::default(),
             input: None,
             loading: false,
+            blocked: 0,
+            blocking: true,
         }
     }
 
     pub fn show(&mut self, loaded: Loaded) {
         self.url = loaded.url;
         self.page = loaded.page;
+        self.blocked = loaded.blocked;
         self.list = None;
         self.scroll = 0.0;
         self.loading = false;
@@ -47,6 +53,7 @@ impl Browser {
         self.show(Loaded {
             url,
             page: Page::parse(&load::error_page(message)),
+            blocked: 0,
         });
     }
 
@@ -159,7 +166,19 @@ impl Browser {
             0x222222
         };
         canvas.text(&self.fonts, "←", 12.0, 26.0, 20.0, false, back);
-        let field = rect(44.0, 6.0, width - 52.0, 27.0);
+        let note = match (self.blocking, self.blocked) {
+            (false, _) => "Blocker aus".to_string(),
+            (true, 0) => String::new(),
+            (true, n) => format!("{n} blockiert"),
+        };
+        let note_width = if note.is_empty() {
+            0.0
+        } else {
+            self.fonts.width(&note, 13.0, false) + 10.0
+        };
+        let x = width - note_width;
+        canvas.text(&self.fonts, &note, x, 25.0, 13.0, false, 0x555555);
+        let field = rect(44.0, 6.0, width - 52.0 - note_width, 27.0);
         canvas.fill(field, 0xffffff);
         let text = match &self.input {
             Some(input) => format!("{input}|"),

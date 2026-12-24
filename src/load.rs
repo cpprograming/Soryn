@@ -1,5 +1,6 @@
 //! Adressen auflösen und Seiten laden.
 
+use crate::filter::{Blocker, Kind};
 use noryx::dom::StyleSource;
 use noryx::{Image, Page};
 use std::collections::HashMap;
@@ -27,6 +28,8 @@ const START_PAGE: &str = "<title>Soryn</title>
 pub struct Loaded {
     pub url: Url,
     pub page: Page,
+    /// Wie viele Dateien der Blocker nicht geladen hat.
+    pub blocked: usize,
 }
 
 /// Macht aus einer Eingabe der Adresszeile eine vollständige Adresse.
@@ -66,7 +69,14 @@ pub fn may_follow(from: &Url, to: &Url) -> bool {
     }
 }
 
-pub fn load(url: &Url) -> Result<Loaded, String> {
+/// Lädt eine einzelne Datei, etwa eine Filterliste.
+pub fn download(url: &Url) -> Result<Vec<u8>, String> {
+    let (_, bytes) = read(url)?;
+    Ok(bytes)
+}
+
+/// `blocker` ist `None`, wenn das Blockieren ausgeschaltet ist.
+pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
     let (url, bytes) = read(url)?;
     let dom = noryx::html::parse(&decode(bytes));
 
@@ -78,16 +88,37 @@ pub fn load(url: &Url) -> Result<Loaded, String> {
             StyleSource::Inline(_) => None,
         })
         .collect();
-    let external: HashMap<String, String> =
-        fetch_all(&url, sheets, MAX_SHEETS, |bytes| Some(decode(bytes)));
+    let blocked = AtomicUsize::new(0);
+    let allowed = |target: &Url, kind: Kind| {
+        let stop = blocker.is_some_and(|b| b.blocks(&url, target, kind));
+        if stop {
+            blocked.fetch_add(1, Ordering::Relaxed);
+        }
+        !stop
+    };
+    let external: HashMap<String, String> = fetch_all(
+        &url,
+        sheets,
+        MAX_SHEETS,
+        |target| allowed(target, Kind::Stylesheet),
+        |bytes| Some(decode(bytes)),
+    );
     // Zusammen höchstens so viele Bildpunkte, je 4 Byte.
     let pixels = AtomicUsize::new(MAX_PIXELS);
-    let images = fetch_all(&url, dom.image_sources(), MAX_IMAGES, |bytes| {
-        decode_image(&bytes, &pixels).map(Arc::new)
-    });
+    let images = fetch_all(
+        &url,
+        dom.image_sources(),
+        MAX_IMAGES,
+        |target| allowed(target, Kind::Image),
+        |bytes| decode_image(&bytes, &pixels).map(Arc::new),
+    );
 
-    let page = Page::new(dom, &external, images);
-    Ok(Loaded { url, page })
+    let mut page = Page::new(dom, &external, images);
+    if let Some(blocker) = blocker {
+        page.sheet.add(&blocker.hide_css(&url), true, None);
+    }
+    let blocked = blocked.into_inner();
+    Ok(Loaded { url, page, blocked })
 }
 
 /// Liest eine Adresse und liefert auch die Adresse nach Weiterleitungen.
@@ -110,6 +141,7 @@ fn fetch_all<T: Send>(
     base: &Url,
     mut names: Vec<String>,
     limit: usize,
+    allowed: impl Fn(&Url) -> bool + Sync,
     convert: impl Fn(Vec<u8>) -> Option<T> + Sync,
 ) -> HashMap<String, T> {
     let mut seen = std::collections::HashSet::new();
@@ -124,7 +156,7 @@ fn fetch_all<T: Send>(
                     let value = base
                         .join(name)
                         .ok()
-                        .filter(|target| may_follow(base, target))
+                        .filter(|target| may_follow(base, target) && allowed(target))
                         .and_then(|target| read(&target).ok())
                         .and_then(|(_, bytes)| convert(bytes));
                     if let (Some(value), Ok(mut results)) = (value, results.lock()) {
