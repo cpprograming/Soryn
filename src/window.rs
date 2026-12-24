@@ -6,7 +6,7 @@ use crate::load::{self, Loaded};
 use crate::trail::Step;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -32,7 +32,8 @@ struct App {
     browser: Browser,
     screen: Option<Screen>,
     proxy: EventLoopProxy<Done>,
-    blocker: Arc<Blocker>,
+    /// Wird im Hintergrund eingelesen, damit das Fenster sofort erscheint.
+    blocker: Arc<OnceLock<Blocker>>,
     start: String,
     /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
     request: u64,
@@ -51,13 +52,17 @@ pub fn run(start: &str) -> Result<(), String> {
         browser: Browser::new(),
         screen: None,
         proxy: event_loop.create_proxy(),
-        blocker: Arc::new(Blocker::load()),
+        blocker: Arc::default(),
         start: start.to_string(),
         request: 0,
         mouse: (0.0, 0.0),
         modifiers: ModifiersState::empty(),
         error: None,
     };
+    let blocker = app.blocker.clone();
+    std::thread::spawn(move || {
+        blocker.get_or_init(Blocker::load);
+    });
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
 }
@@ -70,7 +75,8 @@ impl App {
         let (request, proxy) = (self.request, self.proxy.clone());
         let blocker = self.browser.blocking.then(|| self.blocker.clone());
         std::thread::spawn(move || {
-            let result = load::load(&url, blocker.as_deref());
+            let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
+            let result = load::load(&url, blocker);
             // Schlägt nur fehl, wenn das Fenster schon zu ist.
             let _ = proxy.send_event(Done {
                 request,

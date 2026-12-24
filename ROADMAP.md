@@ -99,6 +99,10 @@ Tracker-Blocker.
 Werbung und Tracker anhand offener Filterlisten gar nicht erst laden, Lücken
 schließen, der Seite nichts davon mitteilen. Völlig unerkennbar ist kein
 Blocker: Ein Server sieht, dass eine Datei nie abgerufen wurde.
+**Erste Fassung gebaut** (EasyList und EasyPrivacy, Teilmenge der Regelarten).
+Gemessen: Listen einlesen ca. 130 ms einmalig im Hintergrund, pro Seite ca.
+30–50 ms, rund 30 MB zusätzlicher Speicher. Offen: an vielen echten Seiten
+prüfen, Weiterleitungen filtern, Aufwand weiter senken.
 **Fertig, wenn:** bekannte Werbung fehlt und die Seite heil bleibt.
 
 ### 4b. Passwort-Manager

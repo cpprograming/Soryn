@@ -96,6 +96,17 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
         }
         !stop
     };
+    // Blockierte Bilder sollen auch keinen Ersatztext hinterlassen.
+    let hidden_images: String = dom
+        .image_sources()
+        .iter()
+        .filter(|src| !src.contains(['"', '{', '}', '\\']))
+        .filter(|src| {
+            url.join(src)
+                .is_ok_and(|target| blocker.is_some_and(|b| b.blocks(&url, &target, Kind::Image)))
+        })
+        .map(|src| format!("img[src=\"{src}\"]{{display:none!important}}\n"))
+        .collect();
     let external: HashMap<String, String> = fetch_all(
         &url,
         sheets,
@@ -115,7 +126,8 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
 
     let mut page = Page::new(dom, &external, images);
     if let Some(blocker) = blocker {
-        page.sheet.add(&blocker.hide_css(&url), true, None);
+        let css = blocker.hide_css(&url, &page.dom) + &hidden_images;
+        page.sheet.add(&css, true, None);
     }
     let blocked = blocked.into_inner();
     Ok(Loaded { url, page, blocked })

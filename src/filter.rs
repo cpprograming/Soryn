@@ -4,6 +4,7 @@
 //! Regeln mit unbekannten Optionen werden übergangen, damit nichts
 //! versehentlich zu viel blockiert.
 
+use noryx::dom::Dom;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use url::Url;
@@ -47,8 +48,14 @@ struct Rule {
     third_party: Option<bool>,
     stylesheet: bool,
     image: bool,
-    domains: Vec<Box<str>>,
-    not_domains: Vec<Box<str>>,
+    /// Nur wenige Regeln brauchen das, deshalb ausgelagert.
+    domains: Option<Box<Domains>>,
+}
+
+#[derive(Default)]
+struct Domains {
+    only: Vec<Box<str>>,
+    not: Vec<Box<str>>,
 }
 
 /// Regeln, so abgelegt, dass pro Adresse nur wenige geprüft werden.
@@ -65,6 +72,8 @@ struct Index {
 pub struct Blocker {
     block: Index,
     allow: Index,
+    /// Allgemeine Ausblendregeln, die nur eine Klasse oder ID nennen.
+    hide_names: HashSet<Box<str>>,
     hide: Vec<Box<str>>,
     hide_on: HashMap<Box<str>, Vec<Box<str>>>,
     show_on: HashMap<Box<str>, HashSet<Box<str>>>,
@@ -83,7 +92,19 @@ impl Blocker {
                 }
             }
         }
+        blocker.shrink();
         blocker
+    }
+
+    fn shrink(&mut self) {
+        for index in [&mut self.block, &mut self.allow] {
+            for rules in index.hosts.values_mut().chain(index.words.values_mut()) {
+                rules.shrink_to_fit();
+            }
+            index.hosts.shrink_to_fit();
+            index.words.shrink_to_fit();
+        }
+        self.hide_names.shrink_to_fit();
     }
 
     pub fn add(&mut self, list: &str) {
@@ -103,7 +124,11 @@ impl Blocker {
                     continue;
                 }
                 if domains.is_empty() {
-                    self.hide.push(selector.into());
+                    if is_single_name(selector) {
+                        self.hide_names.insert(selector.into());
+                    } else {
+                        self.hide.push(selector.into());
+                    }
                 } else if !domains.contains('~') {
                     for domain in domains.split(',') {
                         let list = self.hide_on.entry(domain.into()).or_default();
@@ -134,8 +159,9 @@ impl Blocker {
         self.block.matches(&request) && !self.allow.matches(&request)
     }
 
-    /// CSS, das die Werbekästen dieser Seite ausblendet.
-    pub fn hide_css(&self, page: &Url) -> String {
+    /// CSS, das die Werbekästen dieser Seite ausblendet. Von den vielen
+    /// Namensregeln kommen nur die vor, die auf der Seite etwas treffen.
+    pub fn hide_css(&self, page: &Url, dom: &Dom) -> String {
         let host = page.host_str().unwrap_or("");
         let shown: HashSet<&str> = suffixes(host)
             .filter_map(|d| self.show_on.get(d))
@@ -143,8 +169,20 @@ impl Blocker {
             .map(|s| &**s)
             .collect();
         let specific = suffixes(host).filter_map(|d| self.hide_on.get(d)).flatten();
+        let mut present: HashSet<String> = HashSet::new();
+        for element in dom.all_elements() {
+            if let Some(id) = element.attr("id") {
+                present.insert(format!("#{id}"));
+            }
+            let classes = element.attr("class").unwrap_or("");
+            present.extend(classes.split_ascii_whitespace().map(|c| format!(".{c}")));
+        }
+        let names = present
+            .iter()
+            .filter_map(|name| self.hide_names.get(name.as_str()));
+
         let mut css = String::new();
-        for selector in self.hide.iter().chain(specific) {
+        for selector in self.hide.iter().chain(specific).chain(names) {
             if !shown.contains(&**selector) {
                 css.push_str(selector);
                 css.push_str("{display:none!important}\n");
@@ -152,6 +190,16 @@ impl Blocker {
         }
         css
     }
+}
+
+/// `.name` oder `#name` ohne weitere Bedingungen.
+fn is_single_name(selector: &str) -> bool {
+    selector.strip_prefix(['.', '#']).is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// `a.b.de` -> `a.b.de`, `b.de`, `de`.
@@ -191,8 +239,7 @@ fn add_rule(index: &mut Index, line: &str) {
         third_party: None,
         stylesheet: true,
         image: true,
-        domains: Vec::new(),
-        not_domains: Vec::new(),
+        domains: None,
     };
     let (mut wanted_css, mut wanted_image, mut typed) = (false, false, false);
     for option in options.split(',').filter(|o| !o.is_empty()) {
@@ -206,10 +253,11 @@ fn add_rule(index: &mut Index, line: &str) {
             | "websocket" | "other" => typed = true,
             _ => match option.strip_prefix("domain=") {
                 Some(list) => {
+                    let domains = rule.domains.get_or_insert_default();
                     for domain in list.split('|') {
                         match domain.strip_prefix('~') {
-                            Some(d) => rule.not_domains.push(d.into()),
-                            None => rule.domains.push(domain.into()),
+                            Some(d) => domains.not.push(d.into()),
+                            None => domains.only.push(domain.into()),
                         }
                     }
                 }
@@ -324,8 +372,10 @@ impl Rule {
             |list: &[Box<str>]| suffixes(request.page_host).any(|s| list.iter().any(|d| &**d == s));
         wanted
             && self.third_party.is_none_or(|t| t == third)
-            && (self.domains.is_empty() || on(&self.domains))
-            && !on(&self.not_domains)
+            && self
+                .domains
+                .as_ref()
+                .is_none_or(|d| (d.only.is_empty() || on(&d.only)) && !on(&d.not))
     }
 }
 
@@ -439,7 +489,8 @@ mod tests {
     #[test]
     fn cosmetic_rules_respect_domains_and_exceptions() {
         let b = blocker("##.werbung\nshop.test##.angebot\nok.test#@#.werbung\n##a{}");
-        let css = |u: &str| b.hide_css(&url(u));
+        let dom = noryx::html::parse("<p class=werbung>a</p>");
+        let css = |u: &str| b.hide_css(&url(u), &dom);
         assert!(css("https://www.shop.test/").contains(".angebot"));
         assert!(!css("https://other.test/").contains(".angebot"));
         assert!(!css("https://ok.test/").contains(".werbung"));
