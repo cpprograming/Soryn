@@ -36,6 +36,17 @@ Suche (DuckDuckGo) oder die Zahl eines Links, dann Enter.
 | Scrollen | Mausrad, Pfeiltasten, Bild auf/ab, Pos1/Ende |
 | Beenden | Strg+Q |
 
+## Passwörter
+
+Leertaste, dann `pw`. Beim ersten Mal legst du ein Master-Passwort fest
+(`pw mit-schlüsseldatei` legt zusätzlich eine Schlüsseldatei an). Die Übersicht
+zeigt alle Befehle: neu, kopieren, zeigen, löschen, ändern, speichern, sperren.
+
+Die Einträge liegen verschlüsselt (Argon2id, XChaCha20-Poly1305) in
+`passwoerter.vault` im Soryn-Ordner. **Ohne Master-Passwort (und gegebenenfalls
+Schlüsseldatei) sind sie verloren.** Der Code wurde noch nicht von Dritten
+geprüft. Gegen Schadprogramme auf deinem Rechner hilft keine Verschlüsselung.
+
 ## Werbeblocker
 
 Ein paar Regeln sind eingebaut. Die großen offenen Listen EasyList und

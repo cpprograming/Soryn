@@ -112,6 +112,14 @@ Bibliotheken. Die Sicherheit kommt aus dem Passwort, nicht aus dem Programm.
 Wahlweise zusätzlich eine Schlüsseldatei auf dem Gerät (ohne sie ist alles
 verloren). **Fertig, wenn:** speichern, sperren, öffnen und Ändern des
 Master-Passworts getestet sind. Automatisches Ausfüllen erst mit Formularen.
+**Erste Fassung gebaut** (Befehl `pw`). Offen: Prüfung durch Dritte, Ausfüllen.
+
+### 4c. PDF-Reader
+PDFs direkt in Soryn lesen, Seite für Seite berechnet, mit geringem Speicher.
+
+### 4d. YouTube
+Noryx kann keine Videos abspielen und hat noch kein JavaScript. Der Weg
+(externer Player oder System-WebView) ist noch zu entscheiden.
 
 ### 5. Sicherheit
 Webinhalte in einem eingeschränkten Prozess, Fuzzing der Parser, Grenzen für

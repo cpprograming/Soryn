@@ -18,6 +18,14 @@ pub struct Browser {
     pub trail: Trail,
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
     pub input: Option<String>,
+    /// Frage im Feld (z. B. nach dem Master-Passwort).
+    pub prompt: Option<&'static str>,
+    /// Eingabe verdecken.
+    pub secret: bool,
+    /// Kurze Meldung, bis zur nächsten Eingabe.
+    pub message: Option<String>,
+    /// Eigene Übersichtsseite (Passwörter); die Adresse bleibt dahinter.
+    pub internal: bool,
     pub loading: bool,
     /// Vom Blocker nicht geladene Dateien dieser Seite.
     blocked: usize,
@@ -34,6 +42,10 @@ impl Browser {
             scroll: 0.0,
             trail: Trail::default(),
             input: None,
+            prompt: None,
+            secret: false,
+            message: None,
+            internal: false,
             loading: false,
             blocked: 0,
             blocking: true,
@@ -43,10 +55,21 @@ impl Browser {
     pub fn show(&mut self, loaded: Loaded) {
         self.url = loaded.url;
         self.page = loaded.page;
+        self.internal = false;
+        self.message = None;
         self.blocked = loaded.blocked;
         self.list = None;
         self.scroll = 0.0;
         self.loading = false;
+    }
+
+    /// Zeigt eine eigene Übersicht, ohne sie in die Spur aufzunehmen.
+    pub fn show_internal(&mut self, html: &str) {
+        self.page = Page::parse(html);
+        self.internal = true;
+        self.list = None;
+        self.scroll = 0.0;
+        self.blocked = 0;
     }
 
     pub fn show_error(&mut self, url: Url, message: &str) {
@@ -181,8 +204,14 @@ impl Browser {
         let field = rect(44.0, 6.0, width - 52.0 - note_width, 27.0);
         canvas.fill(field, 0xffffff);
         let text = match &self.input {
+            Some(input) if input.is_empty() && self.prompt.is_some() => {
+                format!("| {}", self.prompt.unwrap_or(""))
+            }
+            Some(input) if self.secret => "•".repeat(input.chars().count()) + "|",
             Some(input) => format!("{input}|"),
+            None if self.message.is_some() => self.message.clone().unwrap_or_default(),
             None if self.loading => "Lädt …".into(),
+            None if self.internal => "Passwörter".into(),
             None => self.url.to_string(),
         };
         // Beim Tippen das Ende zeigen, falls die Adresse zu lang ist.
@@ -197,7 +226,7 @@ impl Browser {
             shown = chars.as_str();
         }
         canvas.text(&self.fonts, shown, 52.0, 25.0, 15.0, false, 0x222222);
-        if self.input.is_some() {
+        if self.input.is_some() && !self.secret {
             self.draw_overlay(canvas);
         }
     }

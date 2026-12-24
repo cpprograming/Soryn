@@ -16,14 +16,17 @@ const MAX_IMAGES: usize = 100;
 const MAX_PIXELS: usize = 16_000_000;
 const MAX_IMAGE_WIDTH: u32 = 1600;
 
+pub const LOGO: &[u8] = include_bytes!("../assets/logo.png");
+
 const START_PAGE: &str = "<title>Soryn</title>
 <style>body { max-width: 640px; margin: 40px auto; color: #222 }</style>
+<img src=logo width=128 alt=Soryn>
 <h1>Soryn</h1>
 <p><b>Leertaste</b> drücken: Adresse oder Suche tippen, oder die Zahl eines Links.</p>
 <ul>
 <li><a href='https://example.com/'>example.com</a></li>
 </ul>
-<p><small>Bei offenem Feld führen die Pfeiltasten durch deine Spur. Esc schließt.</small></p>";
+<p><small>Bei offenem Feld führen die Pfeiltasten durch deine Spur. Esc schließt.<br>Passwörter: Leertaste, dann <b>pw</b></small></p>";
 
 pub struct Loaded {
     pub url: Url,
@@ -116,7 +119,7 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
     );
     // Zusammen höchstens so viele Bildpunkte, je 4 Byte.
     let pixels = AtomicUsize::new(MAX_PIXELS);
-    let images = fetch_all(
+    let mut images = fetch_all(
         &url,
         dom.image_sources(),
         MAX_IMAGES,
@@ -124,6 +127,12 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
         |bytes| decode_image(&bytes, &pixels).map(Arc::new),
     );
 
+    if url.scheme() == "about" {
+        let pixels = AtomicUsize::new(MAX_PIXELS);
+        if let Some(logo) = decode_image(LOGO, &pixels) {
+            images.insert("logo".to_string(), Arc::new(logo));
+        }
+    }
     let mut page = Page::new(dom, &external, images);
     if let Some(blocker) = blocker {
         let css = blocker.hide_css(&url, &page.dom) + &hidden_images;
@@ -181,7 +190,7 @@ fn fetch_all<T: Send>(
     results.into_inner().unwrap_or_default()
 }
 
-fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
+pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

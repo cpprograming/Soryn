@@ -3,7 +3,9 @@
 mod browser;
 mod filter;
 mod load;
+mod passwords;
 mod trail;
+mod vault;
 mod window;
 
 use std::process::ExitCode;

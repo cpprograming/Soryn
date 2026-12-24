@@ -1,19 +1,23 @@
 //! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
 
 use crate::browser::{Browser, BAR};
-use crate::filter::Blocker;
+use crate::filter::{self, Blocker};
 use crate::load::{self, Loaded};
+use crate::passwords::Passwords;
 use crate::trail::Step;
+use crate::vault::Cost;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{CursorIcon, Icon, Window, WindowId};
+use zeroize::{Zeroize, Zeroizing};
 
 struct Done {
     request: u64,
@@ -37,6 +41,10 @@ struct App {
     start: String,
     /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
     request: u64,
+    passwords: Option<Passwords>,
+    clipboard: Option<arboard::Clipboard>,
+    /// Wann die Zwischenablage wieder geleert wird und was darin liegen soll.
+    clear_clipboard: Option<(Instant, Zeroizing<String>)>,
     mouse: (f32, f32),
     modifiers: ModifiersState,
     error: Option<String>,
@@ -55,6 +63,9 @@ pub fn run(start: &str) -> Result<(), String> {
         blocker: Arc::default(),
         start: start.to_string(),
         request: 0,
+        passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
+        clipboard: None,
+        clear_clipboard: None,
         mouse: (0.0, 0.0),
         modifiers: ModifiersState::empty(),
         error: None,
@@ -64,6 +75,8 @@ pub fn run(start: &str) -> Result<(), String> {
         blocker.get_or_init(Blocker::load);
     });
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    // Beim Beenden kein Passwort in der Zwischenablage zurücklassen.
+    app.wipe_clipboard();
     app.error.map_or(Ok(()), Err)
 }
 
@@ -104,6 +117,12 @@ impl App {
     }
 
     fn submit(&mut self) {
+        self.browser.message = None;
+        let input = Zeroizing::new(self.browser.input.clone().unwrap_or_default());
+        if self.passwords.as_ref().is_some_and(|p| p.wants(&input)) {
+            self.password_input(&input);
+            return;
+        }
         let (width, height, _) = self.size();
         match self.browser.submit(width.floor(), height) {
             Some(Ok(url)) => self.navigate(url),
@@ -112,6 +131,75 @@ impl App {
                 self.browser.show_error(url, &message);
             }
             None => {}
+        }
+    }
+
+    fn password_input(&mut self, input: &str) {
+        let Some(passwords) = &mut self.passwords else {
+            return;
+        };
+        match passwords.submit(input) {
+            Ok(outcome) => {
+                if let Some(html) = &outcome.page {
+                    self.browser.show_internal(html);
+                }
+                if outcome.close && self.browser.internal {
+                    self.reload();
+                }
+                if let Some(secret) = outcome.copy {
+                    self.copy(secret);
+                }
+            }
+            Err(message) => self.browser.message = Some(message),
+        }
+        self.sync_field();
+    }
+
+    /// Das Feld bleibt offen, solange der Passwort-Manager etwas fragt.
+    fn sync_field(&mut self) {
+        let Some(passwords) = &self.passwords else {
+            return;
+        };
+        self.browser.prompt = passwords.prompt();
+        self.browser.secret = passwords.secret();
+        if let Some(input) = &mut self.browser.input {
+            input.zeroize();
+        }
+        self.browser.input = passwords.secret().then(String::new);
+    }
+
+    fn close_field(&mut self) {
+        if let Some(passwords) = &mut self.passwords {
+            passwords.cancel();
+        }
+        self.sync_field();
+    }
+
+    fn copy(&mut self, secret: Zeroizing<String>) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        let copied = self
+            .clipboard
+            .as_mut()
+            .is_some_and(|c| c.set_text(secret.as_str()).is_ok());
+        self.browser.message = Some(if copied {
+            self.clear_clipboard = Some((Instant::now() + Duration::from_secs(30), secret));
+            "Kopiert, wird in 30 Sekunden gelöscht.".into()
+        } else {
+            "Keine Zwischenablage verfügbar.".into()
+        });
+    }
+
+    /// Leert die Zwischenablage, falls dort noch unser Passwort liegt.
+    fn wipe_clipboard(&mut self) {
+        let Some((_, secret)) = self.clear_clipboard.take() else {
+            return;
+        };
+        if let Some(clipboard) = &mut self.clipboard {
+            if clipboard.get_text().is_ok_and(|t| t == *secret) {
+                let _ = clipboard.clear();
+            }
         }
     }
 
@@ -177,6 +265,16 @@ impl App {
         buffer.present()
     }
 
+    fn paste(&mut self) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+        if let (Some(text), Some(input)) = (text.map(Zeroizing::new), &mut self.browser.input) {
+            input.extend(text.chars().filter(|c| !c.is_control()));
+        }
+    }
+
     fn key(&mut self, event_loop: &ActiveEventLoop, key: Key, text: Option<&str>) {
         let command = self.modifiers.control_key() || self.modifiers.super_key();
         let (_, height, _) = self.size();
@@ -191,8 +289,16 @@ impl App {
             Key::Character("q") if command => event_loop.exit(),
             Key::Named(NamedKey::F5) => self.reload(),
             _ if self.browser.input.is_some() => match key.as_ref() {
-                Key::Named(NamedKey::Escape) => self.browser.input = None,
+                Key::Named(NamedKey::Escape) => self.close_field(),
                 Key::Named(NamedKey::Enter) => self.submit(),
+                Key::Character("v") if command => self.paste(),
+                // Während einer Passwortfrage keine Spur-Sprünge.
+                Key::Named(
+                    NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::ArrowUp
+                    | NamedKey::ArrowDown,
+                ) if self.browser.secret => {}
                 // Bei offenem Feld führen die Pfeile durch die Spur.
                 Key::Named(NamedKey::ArrowLeft) => self.step(Step::Back),
                 Key::Named(NamedKey::ArrowRight) => self.step(Step::Forward),
@@ -225,13 +331,48 @@ impl App {
     }
 }
 
+/// Das Fenstersymbol (Windows und Linux/X11).
+fn icon() -> Option<Icon> {
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?;
+    let (width, height) = (image.width(), image.height());
+    Icon::from_rgba(image.into_rgba8().into_raw(), width, height).ok()
+}
+
 impl ApplicationHandler<Done> for App {
+    /// Zwischenablage leeren und Tresor sperren, wenn es Zeit ist.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self.clear_clipboard.as_ref().is_some_and(|c| c.0 <= now) {
+            self.wipe_clipboard();
+        }
+        let lock = self.passwords.as_ref().and_then(Passwords::deadline);
+        if lock.is_some_and(|d| d <= now) {
+            if let Some(passwords) = &mut self.passwords {
+                passwords.lock();
+            }
+            self.sync_field();
+            if self.browser.internal {
+                self.reload();
+            }
+            self.redraw();
+        }
+        let next = [
+            self.clear_clipboard.as_ref().map(|c| c.0),
+            self.passwords.as_ref().and_then(Passwords::deadline),
+        ];
+        event_loop.set_control_flow(match next.into_iter().flatten().min() {
+            Some(time) => ControlFlow::WaitUntil(time),
+            None => ControlFlow::Wait,
+        });
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.screen.is_some() {
             return;
         }
         let attributes = Window::default_attributes()
             .with_title("Soryn")
+            .with_window_icon(icon())
             .with_inner_size(LogicalSize::new(1000.0, 700.0));
         let screen = event_loop
             .create_window(attributes)
@@ -323,7 +464,7 @@ impl ApplicationHandler<Done> for App {
                 if y < BAR {
                     if x < 40.0 {
                         self.step(Step::Back);
-                    } else {
+                    } else if !self.browser.secret {
                         self.browser.input = Some(String::new());
                         self.redraw();
                     }

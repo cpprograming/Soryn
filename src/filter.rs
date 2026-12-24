@@ -418,6 +418,11 @@ fn glob(pattern: &str, text: &str, start: bool, end: bool) -> bool {
 
 /// Der Ordner für Filterlisten auf diesem System.
 pub fn directory() -> Option<PathBuf> {
+    Some(data_directory()?.join("filter"))
+}
+
+/// Der Ordner, in dem Soryn seine Dateien ablegt.
+pub fn data_directory() -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let base = if cfg!(windows) {
         env("APPDATA")?.join("Soryn")
@@ -428,7 +433,7 @@ pub fn directory() -> Option<PathBuf> {
             .or_else(|| Some(env("HOME")?.join(".config")))?
             .join("soryn")
     };
-    Some(base.join("filter"))
+    Some(base)
 }
 
 /// Lädt EasyList und EasyPrivacy in den Filterordner.
