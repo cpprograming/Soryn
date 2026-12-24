@@ -1,0 +1,21 @@
+[package]
+name = "soryn"
+version = "0.1.0"
+edition = "2021"
+description = "Schlanker Webbrowser auf Basis der Noryx-Engine"
+publish = false
+
+[dependencies]
+noryx = { path = "../noryx" }
+png = "0.17"
+softbuffer = "0.4"
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls", "platform-verifier"] }
+url = "2"
+winit = "0.30"
+
+# Klein und schnell: weniger Programmcode bedeutet auch weniger Arbeitsspeicher.
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

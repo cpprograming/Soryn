@@ -1,0 +1,314 @@
+//! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
+
+use crate::browser::{Browser, BAR};
+use crate::load::{self, Loaded};
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use url::Url;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Window, WindowId};
+
+struct Done {
+    request: u64,
+    url: Url,
+    remember: Option<Url>,
+    result: Result<Loaded, String>,
+}
+
+struct Screen {
+    window: Rc<Window>,
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+}
+
+struct App {
+    browser: Browser,
+    screen: Option<Screen>,
+    proxy: EventLoopProxy<Done>,
+    start: String,
+    /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
+    request: u64,
+    mouse: (f32, f32),
+    modifiers: ModifiersState,
+    error: Option<String>,
+}
+
+pub fn run(start: &str) -> Result<(), String> {
+    let event_loop = EventLoop::<Done>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
+    // Nur arbeiten, wenn etwas passiert: keine CPU-Last im Leerlauf.
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        browser: Browser::new(),
+        screen: None,
+        proxy: event_loop.create_proxy(),
+        start: start.to_string(),
+        request: 0,
+        mouse: (0.0, 0.0),
+        modifiers: ModifiersState::empty(),
+        error: None,
+    };
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+impl App {
+    /// Lädt im Hintergrund, damit das Fenster bedienbar bleibt.
+    fn open(&mut self, url: Url, remember: Option<Url>) {
+        self.request += 1;
+        self.browser.loading = true;
+        self.browser.editing = None;
+        let (request, proxy) = (self.request, self.proxy.clone());
+        std::thread::spawn(move || {
+            let result = load::load(&url);
+            // Schlägt nur fehl, wenn das Fenster schon zu ist.
+            let _ = proxy.send_event(Done {
+                request,
+                url,
+                remember,
+                result,
+            });
+        });
+        self.redraw();
+    }
+
+    fn navigate(&mut self, url: Url) {
+        let current = self.browser.url.clone();
+        self.open(url, Some(current));
+    }
+
+    fn open_input(&mut self, input: &str) {
+        match load::parse_input(input) {
+            Ok(url) => self.navigate(url),
+            Err(message) => {
+                let url = self.browser.url.clone();
+                self.browser.show_error(url, &message);
+                self.redraw();
+            }
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some(url) = self.browser.history.pop() {
+            self.open(url, None);
+        }
+    }
+
+    fn redraw(&self) {
+        if let Some(screen) = &self.screen {
+            screen.window.request_redraw();
+        }
+    }
+
+    /// Fenstergröße in logischen Pixeln und Skalierungsfaktor.
+    fn size(&self) -> (f32, f32, f32) {
+        let Some(screen) = &self.screen else {
+            return (1.0, 1.0, 1.0);
+        };
+        let scale = screen.window.scale_factor();
+        let size = screen.window.inner_size().to_logical::<f32>(scale);
+        (size.width.max(1.0), size.height.max(1.0), scale as f32)
+    }
+
+    fn scroll(&mut self, delta: f32) {
+        let (width, height, _) = self.size();
+        self.browser.scroll_by(delta, width.floor(), height);
+        self.redraw();
+    }
+
+    fn draw(&mut self) -> Result<(), softbuffer::SoftBufferError> {
+        let (width, height, scale) = self.size();
+        let Some(screen) = &mut self.screen else {
+            return Ok(());
+        };
+        let physical = screen.window.inner_size();
+        let (Some(w), Some(h)) = (
+            NonZeroU32::new(physical.width),
+            NonZeroU32::new(physical.height),
+        ) else {
+            return Ok(());
+        };
+        screen.surface.resize(w, h)?;
+        let mut buffer = screen.surface.buffer_mut()?;
+        let (lw, lh) = (width as usize, height as usize);
+        if scale == 1.0 && lw * lh == buffer.len() {
+            self.browser.draw(&mut noryx::Canvas {
+                pixels: &mut buffer,
+                width: lw,
+                height: lh,
+            });
+        } else {
+            // Hochauflösende Bildschirme: vorerst hochskalieren.
+            let mut pixels = vec![0u32; lw * lh];
+            self.browser.draw(&mut noryx::Canvas {
+                pixels: &mut pixels,
+                width: lw,
+                height: lh,
+            });
+            for (y, row) in buffer.chunks_mut(w.get() as usize).enumerate() {
+                let sy = ((y as f32 / scale) as usize).min(lh - 1);
+                for (x, pixel) in row.iter_mut().enumerate() {
+                    let sx = ((x as f32 / scale) as usize).min(lw - 1);
+                    *pixel = pixels[sy * lw + sx];
+                }
+            }
+        }
+        buffer.present()
+    }
+
+    fn key(&mut self, event_loop: &ActiveEventLoop, key: Key, text: Option<&str>) {
+        let command = self.modifiers.control_key() || self.modifiers.super_key();
+        let (_, height, _) = self.size();
+        match key.as_ref() {
+            Key::Character("l") if command => self.browser.editing = Some(String::new()),
+            Key::Character("r") if command => self.open(self.browser.url.clone(), None),
+            Key::Character("q") if command => event_loop.exit(),
+            Key::Named(NamedKey::F5) => self.open(self.browser.url.clone(), None),
+            Key::Named(NamedKey::ArrowLeft) if self.modifiers.alt_key() => self.back(),
+            Key::Named(NamedKey::Escape) => self.browser.editing = None,
+            Key::Named(NamedKey::Enter) => {
+                if let Some(input) = self.browser.editing.take() {
+                    self.open_input(&input);
+                }
+            }
+            _ => {
+                if let Some(input) = &mut self.browser.editing {
+                    if key == Key::Named(NamedKey::Backspace) {
+                        input.pop();
+                    } else if let Some(text) = text.filter(|_| !command) {
+                        input.extend(text.chars().filter(|c| !c.is_control()));
+                    }
+                } else {
+                    match key.as_ref() {
+                        Key::Named(NamedKey::ArrowDown) => self.scroll(40.0),
+                        Key::Named(NamedKey::ArrowUp) => self.scroll(-40.0),
+                        Key::Named(NamedKey::PageDown | NamedKey::Space) => {
+                            self.scroll(height - BAR - 40.0)
+                        }
+                        Key::Named(NamedKey::PageUp) => self.scroll(-(height - BAR - 40.0)),
+                        Key::Named(NamedKey::Home) => self.scroll(f32::MIN),
+                        Key::Named(NamedKey::End) => self.scroll(f32::MAX),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.redraw();
+    }
+}
+
+impl ApplicationHandler<Done> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title("Soryn")
+            .with_inner_size(LogicalSize::new(1000.0, 700.0));
+        let screen = event_loop
+            .create_window(attributes)
+            .map_err(|e| e.to_string())
+            .and_then(|window| {
+                let window = Rc::new(window);
+                let context =
+                    softbuffer::Context::new(window.clone()).map_err(|e| e.to_string())?;
+                let surface = softbuffer::Surface::new(&context, window.clone())
+                    .map_err(|e| e.to_string())?;
+                Ok(Screen { window, surface })
+            });
+        match screen {
+            Ok(screen) => {
+                self.screen = Some(screen);
+                let start = std::mem::take(&mut self.start);
+                match load::parse_input(&start) {
+                    Ok(url) => self.open(url, None),
+                    Err(message) => {
+                        let url = self.browser.url.clone();
+                        self.browser.show_error(url, &message);
+                    }
+                }
+            }
+            Err(message) => {
+                self.error = Some(message);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, done: Done) {
+        if done.request != self.request {
+            return;
+        }
+        if let Some(previous) = done.remember {
+            self.browser.history.push(previous);
+        }
+        match done.result {
+            Ok(loaded) => self.browser.show(loaded),
+            Err(message) => self.browser.show_error(done.url, &message),
+        }
+        if let Some(screen) = &self.screen {
+            screen.window.set_title(&self.browser.title());
+        }
+        self.redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.draw() {
+                    self.error = Some(error.to_string());
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self.size().2;
+                self.scroll(match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => -lines * 48.0,
+                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
+                });
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let (width, _, scale) = self.size();
+                self.mouse = (position.x as f32 / scale, position.y as f32 / scale);
+                let (x, y) = self.mouse;
+                let link = self.browser.link_at(x, y, width.floor()).is_some();
+                if let Some(screen) = &self.screen {
+                    screen.window.set_cursor(if link {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    });
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (width, _, _) = self.size();
+                let (x, y) = self.mouse;
+                if y < BAR {
+                    if x < 40.0 {
+                        self.back();
+                    } else {
+                        self.browser.editing = Some(String::new());
+                        self.redraw();
+                    }
+                } else if let Some(url) = self.browser.link_at(x, y, width.floor()) {
+                    self.navigate(url);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(event_loop, event.logical_key, event.text.as_deref());
+            }
+            _ => {}
+        }
+    }
+}
