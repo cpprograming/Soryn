@@ -1,10 +1,19 @@
 //! Adressen auflösen und Seiten laden.
 
+use noryx::dom::StyleSource;
+use noryx::{Image, Page};
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use url::Url;
 
 /// Mehr liest Soryn nicht ein, damit eine Seite den Speicher nicht sprengt.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SHEETS: usize = 32;
+const MAX_IMAGES: usize = 100;
+const MAX_PIXELS: usize = 16_000_000;
+const MAX_IMAGE_WIDTH: u32 = 1600;
 
 const START_PAGE: &str = "<title>Soryn</title>
 <style>body { max-width: 640px; margin: 40px auto; color: #222 }</style>
@@ -17,7 +26,7 @@ const START_PAGE: &str = "<title>Soryn</title>
 
 pub struct Loaded {
     pub url: Url,
-    pub source: String,
+    pub page: Page,
 }
 
 /// Macht aus einer Eingabe der Adresszeile eine vollständige Adresse.
@@ -58,7 +67,32 @@ pub fn may_follow(from: &Url, to: &Url) -> bool {
 }
 
 pub fn load(url: &Url) -> Result<Loaded, String> {
-    let (url, bytes) = match url.scheme() {
+    let (url, bytes) = read(url)?;
+    let dom = noryx::html::parse(&decode(bytes));
+
+    let sheets: Vec<String> = dom
+        .style_sources()
+        .into_iter()
+        .filter_map(|s| match s {
+            StyleSource::Link { href, .. } => Some(href),
+            StyleSource::Inline(_) => None,
+        })
+        .collect();
+    let external: HashMap<String, String> =
+        fetch_all(&url, sheets, MAX_SHEETS, |bytes| Some(decode(bytes)));
+    // Zusammen höchstens so viele Bildpunkte, je 4 Byte.
+    let pixels = AtomicUsize::new(MAX_PIXELS);
+    let images = fetch_all(&url, dom.image_sources(), MAX_IMAGES, |bytes| {
+        decode_image(&bytes, &pixels).map(Arc::new)
+    });
+
+    let page = Page::new(dom, &external, images);
+    Ok(Loaded { url, page })
+}
+
+/// Liest eine Adresse und liefert auch die Adresse nach Weiterleitungen.
+fn read(url: &Url) -> Result<(Url, Vec<u8>), String> {
+    Ok(match url.scheme() {
         "about" => (url.clone(), START_PAGE.as_bytes().to_vec()),
         "file" => {
             let path = url.to_file_path().map_err(|()| "ungültiger Dateipfad")?;
@@ -67,29 +101,99 @@ pub fn load(url: &Url) -> Result<Loaded, String> {
         }
         "http" | "https" => fetch(url)?,
         other => return Err(format!("Schema '{other}' wird nicht unterstützt")),
-    };
-    Ok(Loaded {
-        url,
-        source: decode(bytes),
+    })
+}
+
+/// Lädt Stylesheets oder Bilder mit mehreren Verbindungen gleichzeitig.
+/// Was fehlschlägt, fehlt einfach auf der Seite.
+fn fetch_all<T: Send>(
+    base: &Url,
+    mut names: Vec<String>,
+    limit: usize,
+    convert: impl Fn(Vec<u8>) -> Option<T> + Sync,
+) -> HashMap<String, T> {
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
+    names.truncate(limit);
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..names.len().min(6) {
+            scope.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let value = base
+                        .join(name)
+                        .ok()
+                        .filter(|target| may_follow(base, target))
+                        .and_then(|target| read(&target).ok())
+                        .and_then(|(_, bytes)| convert(bytes));
+                    if let (Some(value), Ok(mut results)) = (value, results.lock()) {
+                        results.insert(name.clone(), value);
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_default()
+}
+
+fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    // Schutz vor winzigen Dateien, die riesig entpacken.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoded = reader.decode().ok()?;
+    if decoded.width() > MAX_IMAGE_WIDTH {
+        decoded = decoded.thumbnail(MAX_IMAGE_WIDTH, u32::MAX);
+    }
+    let (width, height) = (decoded.width(), decoded.height());
+    let size = width as usize * height as usize;
+    budget
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(size)
+        })
+        .ok()?;
+    let pixels = decoded
+        .into_rgba8()
+        .pixels()
+        .map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]]))
+        .collect();
+    Some(Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Ein gemeinsamer Client, damit Verbindungen wiederverwendet werden.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            // Fehlerseiten (404 usw.) sollen angezeigt werden.
+            .http_status_as_error(false)
+            // Dem Zertifikatsspeicher des Betriebssystems vertrauen.
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .user_agent(concat!("Soryn/", env!("CARGO_PKG_VERSION"), " Noryx"))
+            .build()
+            .into()
     })
 }
 
 fn fetch(url: &Url) -> Result<(Url, Vec<u8>), String> {
     use ureq::ResponseExt;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(20)))
-        // Fehlerseiten (404 usw.) sollen angezeigt werden.
-        .http_status_as_error(false)
-        // Dem Zertifikatsspeicher des Betriebssystems vertrauen.
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .user_agent(concat!("Soryn/", env!("CARGO_PKG_VERSION"), " Noryx"))
-        .build()
-        .into();
-    let mut response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
+    let mut response = agent()
+        .get(url.as_str())
+        .call()
+        .map_err(|e| e.to_string())?;
     let final_url = Url::parse(&response.get_uri().to_string()).unwrap_or_else(|_| url.clone());
     let bytes = read_limited(response.body_mut().as_reader())?;
     Ok((final_url, bytes))

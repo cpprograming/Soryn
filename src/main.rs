@@ -11,9 +11,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => window::run("about:start"),
-        ["--screenshot", file, address] => screenshot(file, address),
+        ["--screenshot", file, address] => screenshot(file, address, false),
+        ["--screenshot-ganz", file, address] => screenshot(file, address, true),
         [address] if !address.starts_with('-') => window::run(address),
-        _ => Err("Aufruf: soryn [ADRESSE] | soryn --screenshot BILD.png ADRESSE".into()),
+        _ => Err("Aufruf: soryn [ADRESSE] | soryn --screenshot[-ganz] BILD.png ADRESSE".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -25,11 +26,14 @@ fn main() -> ExitCode {
 }
 
 /// Rendert eine Seite ohne Fenster in eine PNG-Datei.
-fn screenshot(file: &str, address: &str) -> Result<(), String> {
+fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
     const WIDTH: usize = 1000;
     const HEIGHT: usize = 700;
     let mut browser = browser::Browser::new();
     browser.show(load::load(&load::parse_input(address)?)?);
+    if all {
+        browser.layout_all(WIDTH as f32);
+    }
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
     browser.draw(&mut noryx::Canvas {
         pixels: &mut pixels,

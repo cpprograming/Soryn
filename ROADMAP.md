@@ -80,6 +80,20 @@ Formulare, Cookies, Cache, Downloads, HTTP/2, eingebauter Werbe- und
 Tracker-Blocker.
 **Fertig, wenn:** Suchen und einfache Anmeldungen funktionieren.
 
+### 4a. Werbeblocker, der möglichst nicht auffällt
+Werbung und Tracker anhand offener Filterlisten gar nicht erst laden, Lücken
+schließen, der Seite nichts davon mitteilen. Völlig unerkennbar ist kein
+Blocker: Ein Server sieht, dass eine Datei nie abgerufen wurde.
+**Fertig, wenn:** bekannte Werbung fehlt und die Seite heil bleibt.
+
+### 4b. Passwort-Manager
+Lokale, verschlüsselte Datei, geöffnet mit einem eigenen Master-Passwort.
+Argon2id für den Schlüssel, XChaCha20-Poly1305 für die Daten, nur geprüfte
+Bibliotheken. Die Sicherheit kommt aus dem Passwort, nicht aus dem Programm.
+Wahlweise zusätzlich eine Schlüsseldatei auf dem Gerät (ohne sie ist alles
+verloren). **Fertig, wenn:** speichern, sperren, öffnen und Ändern des
+Master-Passworts getestet sind. Automatisches Ausfüllen erst mit Formularen.
+
 ### 5. Sicherheit
 Webinhalte in einem eingeschränkten Prozess, Fuzzing der Parser, Grenzen für
 Speicher und Rechenzeit, Updates.

@@ -43,6 +43,6 @@ Der Plan steht in [ROADMAP.md](ROADMAP.md).
 
 ## Stand
 
-Erstes Grundgerüst. Einfache Textseiten sind lesbar; JavaScript, Bilder,
-Formulare, externe Stylesheets, Cookies und Tabs fehlen noch. Nicht für
-sensible Anmeldungen benutzen.
+Früh in der Entwicklung. Externe Stylesheets, Bilder, Tabellen und einfaches
+Flexbox gehen. JavaScript, Formulare, Grid, Floats, SVG und Cookies fehlen noch.
+Nicht für sensible Anmeldungen benutzen.

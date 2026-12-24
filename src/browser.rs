@@ -37,7 +37,7 @@ impl Browser {
 
     pub fn show(&mut self, loaded: Loaded) {
         self.url = loaded.url;
-        self.page = Page::parse(&loaded.source);
+        self.page = loaded.page;
         self.list = None;
         self.scroll = 0.0;
         self.loading = false;
@@ -46,7 +46,7 @@ impl Browser {
     pub fn show_error(&mut self, url: Url, message: &str) {
         self.show(Loaded {
             url,
-            source: load::error_page(message),
+            page: Page::parse(&load::error_page(message)),
         });
     }
 
@@ -59,6 +59,11 @@ impl Browser {
             Some(title) => format!("{title} – Soryn"),
             None => "Soryn".into(),
         }
+    }
+
+    /// Berechnet sofort die ganze Seite (für faire Vergleichsmessungen).
+    pub fn layout_all(&mut self, width: f32) {
+        self.list = Some((width, self.page.layout(width, &self.fonts)));
     }
 
     /// Stellt sicher, dass die Seite mindestens bis `bottom` berechnet ist.

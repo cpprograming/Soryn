@@ -6,6 +6,7 @@ description = "Schlanker Webbrowser auf Basis der Noryx-Engine"
 publish = false
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 noryx = { path = "../noryx" }
 png = "0.17"
 softbuffer = "0.4"
