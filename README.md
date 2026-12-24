@@ -19,10 +19,18 @@ das Paket `libxkbcommon-x11-0`. Unter Windows und macOS braucht Rust die
 
 ## Bedienung
 
-| Aktion | Taste |
+**Eine Taste:** Die **Leertaste** öffnet das Feld. Tippe eine Adresse, eine
+Suche (DuckDuckGo) oder die Zahl eines Links, dann Enter.
+
+| Bei offenem Feld | Taste |
 | --- | --- |
-| Adresszeile | Strg+L (macOS: Cmd+L) oder Klick |
-| Zurück | Alt+Pfeil links oder Klick auf ← |
+| In der Spur zurück / vor | Pfeil links / rechts |
+| Anderer Abzweig | Pfeil hoch / runter |
+| Schließen | Esc |
+
+| Sonst | Taste |
+| --- | --- |
+| Zurück / vor | Alt+Pfeil links / rechts |
 | Neu laden | F5 oder Strg+R |
 | Scrollen | Mausrad, Pfeiltasten, Bild auf/ab, Pos1/Ende |
 | Beenden | Strg+Q |

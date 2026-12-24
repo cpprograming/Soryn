@@ -2,6 +2,7 @@
 
 use crate::browser::{Browser, BAR};
 use crate::load::{self, Loaded};
+use crate::trail::Step;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use url::Url;
@@ -15,7 +16,8 @@ use winit::window::{CursorIcon, Window, WindowId};
 struct Done {
     request: u64,
     url: Url,
-    remember: Option<Url>,
+    /// Neue Station in der Spur (nicht beim Gehen oder Neuladen).
+    visit: bool,
     result: Result<Loaded, String>,
 }
 
@@ -58,10 +60,9 @@ pub fn run(start: &str) -> Result<(), String> {
 
 impl App {
     /// Lädt im Hintergrund, damit das Fenster bedienbar bleibt.
-    fn open(&mut self, url: Url, remember: Option<Url>) {
+    fn open(&mut self, url: Url, visit: bool) {
         self.request += 1;
         self.browser.loading = true;
-        self.browser.editing = None;
         let (request, proxy) = (self.request, self.proxy.clone());
         std::thread::spawn(move || {
             let result = load::load(&url);
@@ -69,7 +70,7 @@ impl App {
             let _ = proxy.send_event(Done {
                 request,
                 url,
-                remember,
+                visit,
                 result,
             });
         });
@@ -77,24 +78,29 @@ impl App {
     }
 
     fn navigate(&mut self, url: Url) {
-        let current = self.browser.url.clone();
-        self.open(url, Some(current));
+        self.browser.input = None;
+        self.open(url, true);
     }
 
-    fn open_input(&mut self, input: &str) {
-        match load::parse_input(input) {
-            Ok(url) => self.navigate(url),
-            Err(message) => {
-                let url = self.browser.url.clone();
-                self.browser.show_error(url, &message);
-                self.redraw();
-            }
+    fn step(&mut self, step: Step) {
+        if let Some(url) = self.browser.trail.step(step) {
+            self.open(url, false);
         }
     }
 
-    fn back(&mut self) {
-        if let Some(url) = self.browser.history.pop() {
-            self.open(url, None);
+    fn reload(&mut self) {
+        self.open(self.browser.url.clone(), false);
+    }
+
+    fn submit(&mut self) {
+        let (width, height, _) = self.size();
+        match self.browser.submit(width.floor(), height) {
+            Some(Ok(url)) => self.navigate(url),
+            Some(Err(message)) => {
+                let url = self.browser.url.clone();
+                self.browser.show_error(url, &message);
+            }
+            None => {}
         }
     }
 
@@ -164,38 +170,40 @@ impl App {
         let command = self.modifiers.control_key() || self.modifiers.super_key();
         let (_, height, _) = self.size();
         match key.as_ref() {
-            Key::Character("l") if command => self.browser.editing = Some(String::new()),
-            Key::Character("r") if command => self.open(self.browser.url.clone(), None),
+            Key::Character("l") if command => self.browser.input = Some(String::new()),
+            Key::Character("r") if command => self.reload(),
             Key::Character("q") if command => event_loop.exit(),
-            Key::Named(NamedKey::F5) => self.open(self.browser.url.clone(), None),
-            Key::Named(NamedKey::ArrowLeft) if self.modifiers.alt_key() => self.back(),
-            Key::Named(NamedKey::Escape) => self.browser.editing = None,
-            Key::Named(NamedKey::Enter) => {
-                if let Some(input) = self.browser.editing.take() {
-                    self.open_input(&input);
-                }
-            }
-            _ => {
-                if let Some(input) = &mut self.browser.editing {
-                    if key == Key::Named(NamedKey::Backspace) {
-                        input.pop();
-                    } else if let Some(text) = text.filter(|_| !command) {
-                        input.extend(text.chars().filter(|c| !c.is_control()));
-                    }
-                } else {
-                    match key.as_ref() {
-                        Key::Named(NamedKey::ArrowDown) => self.scroll(40.0),
-                        Key::Named(NamedKey::ArrowUp) => self.scroll(-40.0),
-                        Key::Named(NamedKey::PageDown | NamedKey::Space) => {
-                            self.scroll(height - BAR - 40.0)
+            Key::Named(NamedKey::F5) => self.reload(),
+            _ if self.browser.input.is_some() => match key.as_ref() {
+                Key::Named(NamedKey::Escape) => self.browser.input = None,
+                Key::Named(NamedKey::Enter) => self.submit(),
+                // Bei offenem Feld führen die Pfeile durch die Spur.
+                Key::Named(NamedKey::ArrowLeft) => self.step(Step::Back),
+                Key::Named(NamedKey::ArrowRight) => self.step(Step::Forward),
+                Key::Named(NamedKey::ArrowUp) => self.step(Step::PreviousBranch),
+                Key::Named(NamedKey::ArrowDown) => self.step(Step::NextBranch),
+                other => {
+                    if let Some(input) = &mut self.browser.input {
+                        if other == Key::Named(NamedKey::Backspace) {
+                            input.pop();
+                        } else if let Some(text) = text.filter(|_| !command) {
+                            input.extend(text.chars().filter(|c| !c.is_control()));
                         }
-                        Key::Named(NamedKey::PageUp) => self.scroll(-(height - BAR - 40.0)),
-                        Key::Named(NamedKey::Home) => self.scroll(f32::MIN),
-                        Key::Named(NamedKey::End) => self.scroll(f32::MAX),
-                        _ => {}
                     }
                 }
+            },
+            Key::Named(NamedKey::Space) => self.browser.input = Some(String::new()),
+            Key::Named(NamedKey::ArrowLeft) if self.modifiers.alt_key() => self.step(Step::Back),
+            Key::Named(NamedKey::ArrowRight) if self.modifiers.alt_key() => {
+                self.step(Step::Forward)
             }
+            Key::Named(NamedKey::ArrowDown) => self.scroll(40.0),
+            Key::Named(NamedKey::ArrowUp) => self.scroll(-40.0),
+            Key::Named(NamedKey::PageDown) => self.scroll(height - BAR - 40.0),
+            Key::Named(NamedKey::PageUp) => self.scroll(-(height - BAR - 40.0)),
+            Key::Named(NamedKey::Home) => self.scroll(f32::MIN),
+            Key::Named(NamedKey::End) => self.scroll(f32::MAX),
+            _ => {}
         }
         self.redraw();
     }
@@ -225,7 +233,7 @@ impl ApplicationHandler<Done> for App {
                 self.screen = Some(screen);
                 let start = std::mem::take(&mut self.start);
                 match load::parse_input(&start) {
-                    Ok(url) => self.open(url, None),
+                    Ok(url) => self.open(url, true),
                     Err(message) => {
                         let url = self.browser.url.clone();
                         self.browser.show_error(url, &message);
@@ -243,13 +251,15 @@ impl ApplicationHandler<Done> for App {
         if done.request != self.request {
             return;
         }
-        if let Some(previous) = done.remember {
-            self.browser.history.push(previous);
+        if done.visit {
+            let url = done.result.as_ref().map_or(&done.url, |l| &l.url);
+            self.browser.trail.visit(url.clone());
         }
         match done.result {
             Ok(loaded) => self.browser.show(loaded),
             Err(message) => self.browser.show_error(done.url, &message),
         }
+        self.browser.trail.set_title(self.browser.page_title());
         if let Some(screen) = &self.screen {
             screen.window.set_title(&self.browser.title());
         }
@@ -296,9 +306,9 @@ impl ApplicationHandler<Done> for App {
                 let (x, y) = self.mouse;
                 if y < BAR {
                     if x < 40.0 {
-                        self.back();
+                        self.step(Step::Back);
                     } else {
-                        self.browser.editing = Some(String::new());
+                        self.browser.input = Some(String::new());
                         self.redraw();
                     }
                 } else if let Some(url) = self.browser.link_at(x, y, width.floor()) {

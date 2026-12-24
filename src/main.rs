@@ -2,6 +2,7 @@
 
 mod browser;
 mod load;
+mod trail;
 mod window;
 
 use std::process::ExitCode;

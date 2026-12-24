@@ -9,11 +9,11 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const START_PAGE: &str = "<title>Soryn</title>
 <style>body { max-width: 640px; margin: 40px auto; color: #222 }</style>
 <h1>Soryn</h1>
-<p>Adresse oben eingeben und Enter drücken.</p>
+<p><b>Leertaste</b> drücken: Adresse oder Suche tippen, oder die Zahl eines Links.</p>
 <ul>
 <li><a href='https://example.com/'>example.com</a></li>
 </ul>
-<p><small>Strg+L: Adresszeile &middot; Alt+Links: zurück &middot; F5: neu laden</small></p>";
+<p><small>Bei offenem Feld führen die Pfeiltasten durch deine Spur. Esc schließt.</small></p>";
 
 pub struct Loaded {
     pub url: Url,
@@ -31,6 +31,14 @@ pub fn parse_input(input: &str) -> Result<Url, String> {
     let has_scheme = ["http://", "https://", "file://", "about:"]
         .iter()
         .any(|s| input.starts_with(s));
+    // Ohne Punkt oder mit Leerzeichen ist es eine Suche.
+    let host = input.split(['/', ':']).next().unwrap_or("");
+    let is_address =
+        !input.contains(char::is_whitespace) && (host.contains('.') || host == "localhost");
+    if !has_scheme && !is_address {
+        return Url::parse_with_params("https://html.duckduckgo.com/html/", [("q", input)])
+            .map_err(|e| e.to_string());
+    }
     let full = if has_scheme {
         input.to_string()
     } else {
@@ -116,6 +124,16 @@ mod tests {
         assert_eq!(
             parse_input("example.com").unwrap().as_str(),
             "https://example.com/"
+        );
+    }
+
+    #[test]
+    fn words_become_a_search() {
+        let url = parse_input("rust speicher sparen").unwrap();
+        assert_eq!(url.host_str(), Some("html.duckduckgo.com"));
+        assert_eq!(
+            parse_input("localhost:8000").unwrap().host_str(),
+            Some("localhost")
         );
     }
 

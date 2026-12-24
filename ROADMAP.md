@@ -31,18 +31,29 @@ was Chromium kann. Die Zahlen sind der Vorsprung, den wir beim Ausbau halten
 wollen. Brave ist noch nicht gemessen. Eine sehr große Linkliste (auf 8 MB
 gekürzt) brauchte bis zu 149 MB; das ist die erste Baustelle.
 
-## Steuerung: „Eine Taste“ (Vorschlag, noch nicht entschieden)
+## Experimente
 
-- **Leertaste** öffnet ein einziges Feld für alles: Adresse, Suche, Befehle.
-- Gleichzeitig bekommt jedes Ziel auf der Seite einen Buchstaben: tippen = öffnen.
+Jede Idee wird gemessen und nur behalten, wenn sie etwas bringt.
+
+| Idee | Ergebnis auf großer Seite (ca. 6 MB) |
+| --- | --- |
+| Nur den Anfang der Seite berechnen, Rest beim Scrollen; kompakterer Dokumentbaum; Wörter zu Läufen verbinden (zusammen gemessen) | 726 → 113 ms, 118 → 45 MB |
+
+Diese Techniken sind nicht neu, andere Browser kennen Verwandtes. Chromium
+berechnet im Vergleich die ganze Seite, der Abstand ist also teils so erklärt.
+Die PyPI-Linkliste sank von 149 auf 77 MB und liegt noch über dem Ziel.
+
+## Steuerung: „Eine Taste“ (erste Fassung gebaut)
+
+- **Leertaste** öffnet ein Feld für alles: Adresse, Suche oder die **Nummer**
+  eines Links. Zahlen statt Buchstaben, damit nichts mit Adressen verwechselt wird.
 - **Keine Tabs, sondern eine Spur:** Jede besuchte Seite ist eine Station, ein
-  Abzweig bildet einen Ast. Links/rechts geht zurück und vor, hoch/runter
-  wechselt den Ast. Nichts muss geschlossen werden; alte Stationen behalten
-  nur die Adresse und kosten fast keinen Speicher.
-- Maus und Touchpad funktionieren weiter wie gewohnt.
+  Abzweig bildet einen Ast. Bei offenem Feld führen die Pfeile hindurch.
+  Stationen speichern nur Adresse und Titel.
+- Maus und Touchpad funktionieren wie gewohnt.
 
-Buchstaben-Links (z. B. Vimium) und Befehlsfelder gibt es schon. Neu wäre die
-Verbindung aus einer Taste und der Spur als Ersatz für Tabs.
+Offen: Stationen mit der Maus anklicken, Spur über Neustarts behalten,
+Befehle im Feld, Test mit echten Menschen.
 
 ## Phasen
 

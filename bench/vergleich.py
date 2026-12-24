@@ -38,15 +38,25 @@ def run(command):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    browsers = {
-        "Soryn": [str(ROOT / "target/release/soryn"), "--screenshot", f"{tmp}/s.png", str(PAGE)],
+    # Große Seite (ca. 6 MB): viele Absätze mit Links, jedes Mal gleich erzeugt.
+    large = pathlib.Path(tmp) / "gross.html"
+    large.write_text("<!doctype html><meta charset=utf-8><title>Groß</title>" + "".join(
+        f"<h2>Abschnitt {i}</h2><p>Dies ist ein Absatz mit einigem Text, einem "
+        f"<a href='/seite/{i}'>Link {i}</a> und noch mehr Wörtern, damit die Zeile umbricht.</p>"
+        f"<ul><li><a href='/a/{i}'>erster</a></li><li><b>zweiter</b></li></ul>"
+        for i in range(25000)), encoding="utf-8")
+    pages = {"kleine Seite": PAGE, "große Seite": large}
+    commands = lambda page: {
+        "Soryn": [str(ROOT / "target/release/soryn"), "--screenshot", f"{tmp}/s.png", str(page)],
         "Chromium": [CHROMIUM, "--headless", "--no-sandbox", "--disable-gpu",
                      "--disable-background-networking", "--disable-component-update",
                      f"--user-data-dir={tmp}/profil", "--window-size=1000,700",
-                     f"--screenshot={tmp}/c.png", PAGE.as_uri()],
+                     f"--screenshot={tmp}/c.png", page.as_uri()],
     }
-    for name, command in browsers.items():
-        results = [run(command) for _ in range(10)]
-        seconds = statistics.median(r[0] for r in results)
-        memory = statistics.median(r[1] for r in results)
-        print(f"{name:10} {seconds * 1000:7.0f} ms {memory:7.0f} MB")
+    for label, page in pages.items():
+        print(label)
+        for name, command in commands(page).items():
+            results = [run(command) for _ in range(5)]
+            seconds = statistics.median(r[0] for r in results)
+            memory = statistics.median(r[1] for r in results)
+            print(f"  {name:10} {seconds * 1000:7.0f} ms {memory:7.0f} MB")

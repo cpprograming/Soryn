@@ -1,6 +1,7 @@
 //! Zustand und Darstellung des Browsers, unabhängig vom Fenstersystem.
 
 use crate::load::{self, Loaded};
+use crate::trail::{Step, Trail};
 use noryx::layout::Rect;
 use noryx::{Canvas, DisplayList, Fonts, Page};
 use url::Url;
@@ -14,9 +15,9 @@ pub struct Browser {
     page: Page,
     list: Option<(f32, DisplayList)>,
     pub scroll: f32,
-    pub history: Vec<Url>,
-    /// Text der Adresszeile, solange sie bearbeitet wird.
-    pub editing: Option<String>,
+    pub trail: Trail,
+    /// Eingabe im Feld, solange es offen ist („Eine Taste“).
+    pub input: Option<String>,
     pub loading: bool,
 }
 
@@ -28,8 +29,8 @@ impl Browser {
             page: Page::parse(""),
             list: None,
             scroll: 0.0,
-            history: Vec::new(),
-            editing: None,
+            trail: Trail::default(),
+            input: None,
             loading: false,
         }
     }
@@ -39,7 +40,6 @@ impl Browser {
         self.page = Page::parse(&loaded.source);
         self.list = None;
         self.scroll = 0.0;
-        self.editing = None;
         self.loading = false;
     }
 
@@ -50,6 +50,10 @@ impl Browser {
         });
     }
 
+    pub fn page_title(&self) -> Option<String> {
+        self.page.title()
+    }
+
     pub fn title(&self) -> String {
         match self.page.title() {
             Some(title) => format!("{title} – Soryn"),
@@ -57,17 +61,26 @@ impl Browser {
         }
     }
 
-    fn layout(&mut self, width: f32) -> &DisplayList {
-        if self.list.as_ref().is_none_or(|(w, _)| *w != width) {
-            self.list = Some((width, self.page.layout(width, &self.fonts)));
+    /// Stellt sicher, dass die Seite mindestens bis `bottom` berechnet ist.
+    fn layout(&mut self, width: f32, bottom: f32) -> &DisplayList {
+        let enough = self
+            .list
+            .as_ref()
+            .is_some_and(|(w, l)| *w == width && (l.complete || l.height >= bottom));
+        if !enough {
+            // Auf Vorrat rechnen, damit nicht jeder Scrollschritt neu rechnet.
+            let limit = (bottom * 2.0).max(2000.0);
+            self.list = None;
+            self.list = Some((width, self.page.layout_until(width, limit, &self.fonts)));
         }
         &self.list.as_ref().expect("gerade berechnet").1
     }
 
     pub fn scroll_by(&mut self, delta: f32, width: f32, view_height: f32) {
-        let height = self.layout(width).height;
-        let max = (height - (view_height - BAR)).max(0.0);
-        self.scroll = (self.scroll + delta).clamp(0.0, max);
+        let view = view_height - BAR;
+        let target = (self.scroll + delta).max(0.0);
+        let height = self.layout(width, target + view).height;
+        self.scroll = target.min((height - view).max(0.0));
     }
 
     /// Das Linkziel an einer Fensterposition.
@@ -76,22 +89,66 @@ impl Browser {
             return None;
         }
         let page_y = y - BAR + self.scroll;
-        let href = self.layout(width).link_at(x, page_y)?.to_string();
-        let target = self.url.join(&href).ok()?;
+        let href = self.layout(width, page_y).link_at(x, page_y)?.to_string();
+        self.resolve(&href)
+    }
+
+    fn resolve(&self, href: &str) -> Option<Url> {
+        let target = self.url.join(href).ok()?;
         load::may_follow(&self.url, &target).then_some(target)
+    }
+
+    /// Die sichtbaren Links in Lesereihenfolge; Platz 0 hat die Nummer 1.
+    fn hints(&mut self, width: f32, height: f32) -> Vec<(Rect, Url)> {
+        let (top, bottom) = (self.scroll, self.scroll + height - BAR);
+        self.layout(width, bottom);
+        let (_, list) = self.list.as_ref().expect("gerade berechnet");
+        let mut hints: Vec<(Rect, Url)> = Vec::new();
+        let mut previous = "";
+        for link in &list.links {
+            if link.rect.y + link.rect.h <= top || link.rect.y >= bottom {
+                continue;
+            }
+            // Ein umgebrochener Link bekommt nur eine Nummer.
+            if *link.href == *previous {
+                continue;
+            }
+            previous = &link.href;
+            if let Some(url) = self.resolve(&link.href) {
+                hints.push((link.rect, url));
+            }
+        }
+        hints
+    }
+
+    /// Schließt das Feld und sagt, wohin die Eingabe führt.
+    pub fn submit(&mut self, width: f32, height: f32) -> Option<Result<Url, String>> {
+        let input = self.input.take()?;
+        let input = input.trim();
+        if input.is_empty() {
+            return None;
+        }
+        if let Ok(number) = input.parse::<usize>() {
+            let mut hints = self.hints(width, height);
+            if (1..=hints.len()).contains(&number) {
+                return Some(Ok(hints.swap_remove(number - 1).1));
+            }
+        }
+        Some(load::parse_input(input))
     }
 
     /// Zeichnet in logischer Größe; `canvas` ist `width` x `height` groß.
     pub fn draw(&mut self, canvas: &mut Canvas) {
         let width = canvas.width as f32;
-        self.layout(width);
+        let height = canvas.height as f32;
+        self.layout(width, self.scroll + height);
         let (_, list) = self.list.as_ref().expect("gerade berechnet");
         canvas.page(list, &self.fonts, self.scroll, BAR);
 
         let rect = |x, y, w, h| Rect { x, y, w, h };
         canvas.fill(rect(0.0, 0.0, width, BAR), 0xe6e6ea);
         canvas.fill(rect(0.0, BAR - 1.0, width, 1.0), 0xbbbbbb);
-        let back = if self.history.is_empty() {
+        let back = if !self.trail.can(Step::Back) {
             0xaaaaaa
         } else {
             0x222222
@@ -99,7 +156,7 @@ impl Browser {
         canvas.text(&self.fonts, "←", 12.0, 26.0, 20.0, false, back);
         let field = rect(44.0, 6.0, width - 52.0, 27.0);
         canvas.fill(field, 0xffffff);
-        let text = match &self.editing {
+        let text = match &self.input {
             Some(input) => format!("{input}|"),
             None if self.loading => "Lädt …".into(),
             None => self.url.to_string(),
@@ -108,7 +165,7 @@ impl Browser {
         let mut shown = text.as_str();
         while self.fonts.width(shown, 15.0, false) > field.w - 16.0 && !shown.is_empty() {
             let mut chars = shown.chars();
-            if self.editing.is_some() {
+            if self.input.is_some() {
                 chars.next();
             } else {
                 chars.next_back();
@@ -116,5 +173,71 @@ impl Browser {
             shown = chars.as_str();
         }
         canvas.text(&self.fonts, shown, 52.0, 25.0, 15.0, false, 0x222222);
+        if self.input.is_some() {
+            self.draw_overlay(canvas);
+        }
+    }
+
+    /// Nummern an den Links und rechts die Spur.
+    fn draw_overlay(&mut self, canvas: &mut Canvas) {
+        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let typed = self.input.as_deref().unwrap_or("").to_string();
+        for (i, (link, _)) in self.hints(width, height).iter().enumerate() {
+            let label = (i + 1).to_string();
+            let y = (BAR + link.y - self.scroll).max(BAR);
+            let w = self.fonts.width(&label, 12.0, true) + 6.0;
+            let color = if label == typed { 0xff8c00 } else { 0xffe14d };
+            // Ohne Platz links kommt die Nummer hinter den Link.
+            let x = if link.x >= w {
+                link.x - w
+            } else {
+                link.x + link.w + 2.0
+            };
+            canvas.fill(Rect { x, y, w, h: 15.0 }, color);
+            let x = x + 3.0;
+            canvas.text(&self.fonts, &label, x, y + 12.0, 12.0, true, 0x000000);
+        }
+
+        let lines = self.trail.lines();
+        if lines.len() < 2 {
+            return;
+        }
+        let panel = (width * 0.35).min(360.0);
+        let left = width - panel;
+        canvas.fill(
+            Rect {
+                x: left,
+                y: BAR,
+                w: panel,
+                h: height - BAR,
+            },
+            0x26262c,
+        );
+        // Die aktuelle Station soll immer sichtbar sein.
+        let fits = (((height - BAR) / 24.0) as usize).max(1);
+        let current = lines.iter().position(|l| l.current).unwrap_or(0);
+        let first = current
+            .saturating_sub(fits / 2)
+            .min(lines.len().saturating_sub(fits));
+        for (row, line) in lines.iter().skip(first).take(fits).enumerate() {
+            let y = BAR + row as f32 * 24.0;
+            if line.current {
+                canvas.fill(
+                    Rect {
+                        x: left,
+                        y,
+                        w: panel,
+                        h: 24.0,
+                    },
+                    0x4b4b8f,
+                );
+            }
+            let x = left + 10.0 + (line.depth.min(8) as f32) * 14.0;
+            let address = line.url.as_str();
+            let text = line
+                .title
+                .unwrap_or_else(|| address.strip_prefix("https://").unwrap_or(address));
+            canvas.text(&self.fonts, text, x, y + 17.0, 13.0, false, 0xf0f0f0);
+        }
     }
 }
