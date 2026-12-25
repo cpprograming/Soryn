@@ -41,6 +41,9 @@ const START_PAGE: &str = "<title>Soryn</title>
 pub struct Loaded {
     /// Quelltext der Skripte in ihrer Reihenfolge.
     pub scripts: Vec<String>,
+    /// Skripte, die noch geholt werden müssen; die Seite wird schon vorher
+    /// gezeigt. Dann ist `scripts` leer und `scripts()` liefert alle.
+    pub later: Vec<ScriptSource>,
     /// Die Seite braucht JavaScript (Skripte oder `onclick`).
     pub scripted: bool,
     pub url: Url,
@@ -120,6 +123,7 @@ pub fn load(
             pdf: Some(bytes),
             blocked: 0,
             scripts: Vec::new(),
+            later: Vec::new(),
             scripted: false,
         });
     }
@@ -166,37 +170,23 @@ pub fn load(
     // Bilder aus dem Netz werden erst geholt, wenn man sie sieht.
     let mut images = HashMap::new();
 
-    let mut scripts = Vec::new();
-    if dom.scripting {
-        let sources = dom.script_sources();
-        let names = sources
-            .iter()
-            .filter_map(|s| match s {
-                ScriptSource::Src(src) => Some(src.clone()),
-                ScriptSource::Inline(_) => None,
-            })
-            .collect();
-        let fetched = fetch_all(
-            &url,
-            names,
-            MAX_SCRIPTS,
-            |target| allowed(target, Kind::Script),
-            |bytes| Some(decode(bytes)),
-        );
-        let mut left = MAX_SCRIPT_TEXT;
-        for source in sources {
-            let code = match source {
-                ScriptSource::Inline(code) => code,
-                ScriptSource::Src(src) => fetched.get(&src).cloned().unwrap_or_default(),
-            };
-            if !code.is_empty() && code.len() <= left {
-                left -= code.len();
-                scripts.push(code);
-            }
-        }
-    }
+    let sources = if dom.scripting {
+        dom.script_sources()
+    } else {
+        Vec::new()
+    };
     let scripted = dom.scripting
-        && (!scripts.is_empty() || dom.all_elements().any(|e| e.attr("onclick").is_some()));
+        && (!sources.is_empty() || dom.all_elements().any(|e| e.attr("onclick").is_some()));
+    // Müssen Dateien geholt werden, geschieht das erst nach der ersten Anzeige.
+    let (scripts, later) = if sources.iter().any(|s| matches!(s, ScriptSource::Src(_))) {
+        (Vec::new(), sources)
+    } else {
+        let inline = sources.into_iter().filter_map(|s| match s {
+            ScriptSource::Inline(code) => Some(code),
+            ScriptSource::Src(_) => None,
+        });
+        (within_budget(inline), Vec::new())
+    };
 
     if url.scheme() == "about" {
         let pixels = AtomicUsize::new(MAX_PIXELS);
@@ -216,6 +206,7 @@ pub fn load(
         pdf: None,
         blocked,
         scripts,
+        later,
         scripted,
     })
 }
@@ -266,6 +257,55 @@ fn fetch_all<T: Send>(
         }
     });
     results.into_inner().unwrap_or_default()
+}
+
+/// Holt die ausstehenden Skripte und liefert alle in ihrer Reihenfolge, dazu
+/// die Zahl der blockierten.
+pub fn scripts(
+    page: &Url,
+    sources: Vec<ScriptSource>,
+    blocker: Option<&Blocker>,
+) -> (Vec<String>, usize) {
+    let names = sources
+        .iter()
+        .filter_map(|s| match s {
+            ScriptSource::Src(src) => Some(src.clone()),
+            ScriptSource::Inline(_) => None,
+        })
+        .collect();
+    let blocked = AtomicUsize::new(0);
+    let fetched = fetch_all(
+        page,
+        names,
+        MAX_SCRIPTS,
+        |target| {
+            let stop = blocker.is_some_and(|b| b.blocks(page, target, Kind::Script));
+            if stop {
+                blocked.fetch_add(1, Ordering::Relaxed);
+            }
+            !stop
+        },
+        |bytes| Some(decode(bytes)),
+    );
+    let all = sources.into_iter().map(|source| match source {
+        ScriptSource::Inline(code) => code,
+        ScriptSource::Src(src) => fetched.get(&src).cloned().unwrap_or_default(),
+    });
+    (within_budget(all), blocked.into_inner())
+}
+
+/// Höchstens so viel Skripttext, wie erlaubt ist.
+fn within_budget(codes: impl Iterator<Item = String>) -> Vec<String> {
+    let mut left = MAX_SCRIPT_TEXT;
+    codes
+        .filter(|code| {
+            let fits = !code.is_empty() && code.len() <= left;
+            if fits {
+                left -= code.len();
+            }
+            fits
+        })
+        .collect()
 }
 
 /// Ein einzelnes Bild der Seite holen, wenn es gebraucht wird.

@@ -47,12 +47,13 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
     const HEIGHT: usize = 700;
     let mut browser = browser::Browser::new();
     let blocker = filter::Blocker::load();
-    browser.show(load::load(
-        &load::parse_input(address)?,
-        Some(&blocker),
-        true,
-        None,
-    )?);
+    let mut loaded = load::load(&load::parse_input(address)?, Some(&blocker), true, None)?;
+    if !loaded.later.is_empty() {
+        let later = std::mem::take(&mut loaded.later);
+        let (scripts, blocked) = load::scripts(&loaded.url, later, Some(&blocker));
+        (loaded.scripts, loaded.blocked) = (scripts, loaded.blocked + blocked);
+    }
+    browser.show(loaded);
     // Ohne Fenster wird nachgeladen, bis die Seite nichts mehr will.
     for _ in 0..20 {
         let requests = browser.take_requests();

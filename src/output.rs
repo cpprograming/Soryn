@@ -294,6 +294,7 @@ mod tests {
             pdf: None,
             blocked: 0,
             scripts: Vec::new(),
+            later: Vec::new(),
             scripted: false,
         });
         let pdf = print_document(&mut browser).unwrap();

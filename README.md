@@ -105,6 +105,9 @@ Schreibzeiger verschieben.
 
 ## Bilder
 
+Die Seite erscheint, sobald HTML und Stylesheets da sind; Skripte werden
+danach geholt und gestartet.
+
 Bilder werden erst geholt, wenn man in ihre Nähe blättert, und wieder
 verworfen, wenn sie weit weg sind. Der Text erscheint sofort. Beim
 Zurückblättern lädt Soryn sie erneut (noch kein Zwischenspeicher).

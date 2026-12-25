@@ -14,6 +14,7 @@ use crate::tabs::Tabs;
 use crate::trail::{Step, Trail};
 use crate::vault::Cost;
 use crate::youtube;
+use noryx::dom::ScriptSource;
 use noryx::js::{Request, Response};
 use noryx::layout::Image;
 use std::num::NonZeroU32;
@@ -34,6 +35,8 @@ enum Message {
     Loaded(Box<Done>),
     /// Antwort auf eine Anfrage der Seite mit dieser Nummer.
     Answer(u64, u32, Result<Response, String>),
+    /// Die Skripte der gezeigten Seite und wie viele blockiert wurden.
+    Scripts(u64, Vec<String>, usize),
     Image(u64, String, Option<Image>),
 }
 
@@ -76,6 +79,8 @@ struct App {
     queue: std::collections::VecDeque<(u64, Request)>,
     running: usize,
     images_running: usize,
+    /// Die Seite wartet noch auf Skripte und ist noch nicht gemerkt.
+    remember: bool,
     /// Formulardaten für das nächste Laden.
     post: Option<Post>,
     /// `js aus` schaltet JavaScript ab.
@@ -115,6 +120,7 @@ pub fn run(start: &str) -> Result<(), String> {
         queue: Default::default(),
         running: 0,
         images_running: 0,
+        remember: false,
         js: filter::data_directory().is_none_or(|d| !d.join("js.aus").exists()),
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
@@ -533,6 +539,30 @@ impl App {
             self.navigate(url);
         }
         self.redraw();
+    }
+
+    fn fetch_scripts(&mut self, later: Vec<ScriptSource>) {
+        let number = self.browser.page_number();
+        let (page, proxy) = (self.browser.url.clone(), self.proxy.clone());
+        let blocker = self.browser.blocking.then(|| self.blocker.clone());
+        std::thread::spawn(move || {
+            let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
+            let (scripts, blocked) = load::scripts(&page, later, blocker);
+            let _ = proxy.send_event(Message::Scripts(number, scripts, blocked));
+        });
+    }
+
+    /// Merkt sich die Seite, um sie später wiederzufinden.
+    fn remember_page(&mut self) {
+        let Some(folder) = filter::data_directory() else {
+            return;
+        };
+        let url = self.browser.url.to_string();
+        let title = self.browser.page_title().unwrap_or_default();
+        let text = self.browser.page_text(history::TEXT);
+        // Die Seite ist wichtiger als der Eintrag zum Wiederfinden.
+        let _ = history::record(&folder, &url, &title, &text)
+            .and_then(|()| later::remove(&folder, &url));
     }
 
     /// Holt die Bilder, die gerade zu sehen sind.
@@ -1040,6 +1070,20 @@ impl ApplicationHandler<Message> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
         let done = match message {
             Message::Loaded(done) => *done,
+            Message::Scripts(number, scripts, blocked) => {
+                if number == self.browser.page_number() {
+                    self.browser.blocked += blocked;
+                    self.browser.run_scripts(&scripts);
+                    self.after_script();
+                    // Erst jetzt steht alles da, was man wiederfinden will.
+                    if std::mem::take(&mut self.remember) {
+                        let title = self.browser.page_title();
+                        self.browser.tabs.trail_mut().set_title(title);
+                        self.remember_page();
+                    }
+                }
+                return;
+            }
             Message::Image(number, src, image) => {
                 self.images_running = self.images_running.saturating_sub(1);
                 self.browser.image_arrived(number, src, image);
@@ -1070,8 +1114,16 @@ impl ApplicationHandler<Message> for App {
         }
         // Beim Zurückkehren dort weiterlesen, wo man war.
         let resume = (!done.visit).then(|| self.browser.tabs.trail().scroll());
+        let mut waits = false;
         match done.result {
-            Ok(loaded) => self.browser.show(loaded),
+            Ok(mut loaded) => {
+                let later = std::mem::take(&mut loaded.later);
+                self.browser.show(loaded);
+                waits = !later.is_empty();
+                if waits {
+                    self.fetch_scripts(later);
+                }
+            }
             Err(message) => self.browser.show_error(done.url, &message),
         }
         self.browser.message = self.notice.take();
@@ -1081,13 +1133,9 @@ impl ApplicationHandler<Message> for App {
             self.browser.scroll = scroll;
             self.scroll(0.0);
         }
-        if let (true, Some(folder)) = (loaded_new, filter::data_directory()) {
-            let url = self.browser.url.to_string();
-            let title = self.browser.page_title().unwrap_or_default();
-            let text = self.browser.page_text(history::TEXT);
-            // Die Seite ist wichtiger als der Eintrag zum Wiederfinden.
-            let _ = history::record(&folder, &url, &title, &text)
-                .and_then(|()| later::remove(&folder, &url));
+        self.remember = loaded_new && waits;
+        if loaded_new && !waits {
+            self.remember_page();
         }
         self.save_session();
         self.after_script();

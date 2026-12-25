@@ -87,7 +87,7 @@ pub struct Browser {
     pub pdf: Option<PdfView>,
     pub loading: bool,
     /// Vom Blocker nicht geladene Dateien dieser Seite.
-    blocked: usize,
+    pub blocked: usize,
     pub blocking: bool,
 }
 
@@ -142,15 +142,20 @@ impl Browser {
         self.list = None;
         self.scroll = 0.0;
         self.loading = false;
-        if loaded.scripted {
-            match Script::new(self.url.as_str()) {
-                Ok(mut script) => {
-                    let effects = script.run(&mut self.page, &loaded.scripts);
-                    self.script = Some(script);
-                    self.apply(effects);
-                }
-                Err(message) => self.message = Some(message),
+        if loaded.scripted && loaded.later.is_empty() {
+            self.run_scripts(&loaded.scripts);
+        }
+    }
+
+    /// Startet die Skripte der gezeigten Seite.
+    pub fn run_scripts(&mut self, scripts: &[String]) {
+        match Script::new(self.url.as_str()) {
+            Ok(mut script) => {
+                let effects = script.run(&mut self.page, scripts);
+                self.script = Some(script);
+                self.apply(effects);
             }
+            Err(message) => self.message = Some(message),
         }
     }
 
@@ -527,6 +532,7 @@ impl Browser {
             pdf: None,
             blocked: 0,
             scripts: Vec::new(),
+            later: Vec::new(),
             scripted: false,
         });
     }
@@ -1049,6 +1055,7 @@ mod tests {
             pdf: None,
             blocked: 0,
             scripts: vec![script.to_string()],
+            later: Vec::new(),
             scripted: true,
         });
         browser
