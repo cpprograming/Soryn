@@ -1,9 +1,68 @@
-//! Nimmt dem Skript-Prozess den Zugriff auf das System.
+//! Startet den Skript-Prozess und nimmt ihm den Zugriff auf das System.
 //!
-//! Unter Linux erlaubt ein seccomp-Filter nur noch Rechnen, Speicher, Uhr und
-//! das Lesen und Schreiben der schon offenen Leitungen; alles andere,
-//! besonders Dateien und Netz, wird abgewiesen. Unter Windows und macOS gibt
-//! es vorerst nur die Trennung in zwei Prozesse.
+//! - **Linux:** der Prozess sperrt sich selbst (`lock_down`, seccomp): nur noch
+//!   Rechnen, Speicher, Uhr und die schon offenen Leitungen.
+//! - **Windows:** er wird von außen in einem AppContainer ohne Rechte
+//!   gestartet: keine eigenen Dateien, kein Netz, keine weiteren Programme.
+//! - **macOS:** bisher nur die Trennung in zwei Prozesse.
+
+use std::io::{Read, Write};
+#[cfg(not(windows))]
+use std::path::Path;
+
+#[cfg(windows)]
+mod windows;
+
+/// Ein gestarteter Prozess mit den Leitungen zu ihm.
+pub struct Confined {
+    pub input: Box<dyn Write + Send>,
+    pub output: Box<dyn Read + Send>,
+    pub process: Process,
+}
+
+#[cfg(windows)]
+pub use windows::{spawn, Process};
+
+#[cfg(not(windows))]
+pub struct Process(std::process::Child);
+
+#[cfg(not(windows))]
+impl Process {
+    pub fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+
+    /// Wartet auf das Ende; `true` bei Erfolg.
+    pub fn wait(&mut self) -> bool {
+        self.0.wait().is_ok_and(|s| s.success())
+    }
+}
+
+/// Startet `program` mit fast leerer Umgebung.
+#[cfg(not(windows))]
+pub fn spawn(program: &Path, args: &[&str]) -> std::io::Result<Confined> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Die Zeitzone behalten.
+    if let Some(zone) = std::env::var_os("TZ") {
+        command.env("TZ", zone);
+    }
+    let mut child = command.spawn()?;
+    let pipes = child.stdin.take().zip(child.stdout.take());
+    let (input, output) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
+    Ok(Confined {
+        input: Box::new(input),
+        output: Box::new(output),
+        process: Process(child),
+    })
+}
 
 /// `Ok(false)`: auf diesem System gibt es noch keine Sperre.
 #[cfg(all(
@@ -70,16 +129,4 @@ pub fn lock_down() -> Result<bool, String> {
 )))]
 pub fn lock_down() -> Result<bool, String> {
     Ok(false)
-}
-
-/// Für die Prüfung im Test: was geht nach der Sperre noch?
-pub fn probe() -> String {
-    let locked = lock_down();
-    let file = std::fs::File::open(std::env::current_exe().unwrap_or_default());
-    let file = file.is_ok();
-    let new_file = std::env::temp_dir().join("soryn-probe");
-    let write = std::fs::write(new_file, b"x").is_ok();
-    let network = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
-    let program = std::process::Command::new("true").status().is_ok();
-    format!("gesperrt={locked:?} lesen={file} schreiben={write} netz={network} programm={program}")
 }

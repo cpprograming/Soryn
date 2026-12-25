@@ -1,0 +1,22 @@
+# Prüft die Skript-Sperre auf echten Rechnern. Läuft nur, wenn sich an ihr
+# etwas ändert.
+name: Skript-Sperre
+on:
+  push:
+    paths: ["sandbox/**", ".github/workflows/sandbox.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test
+        working-directory: sandbox

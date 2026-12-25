@@ -236,7 +236,7 @@ pub struct Remote {
     /// Nach einem Fehler läuft nichts mehr.
     dead: bool,
     #[cfg(not(test))]
-    child: std::process::Child,
+    process: soryn_sandbox::Process,
 }
 
 impl Remote {
@@ -251,25 +251,10 @@ impl Remote {
             (input, output)
         };
         #[cfg(not(test))]
-        let (child, input, output) = {
-            use std::process::{Command, Stdio};
-            let mut command = Command::new(std::env::current_exe().map_err(fail)?);
-            command
-                .arg("--skript-prozess")
-                .env_clear()
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            // Zeitzone behalten; Windows braucht sein Systemverzeichnis.
-            for name in ["TZ", "SystemRoot"] {
-                if let Some(value) = std::env::var_os(name) {
-                    command.env(name, value);
-                }
-            }
-            let mut child = command.spawn().map_err(fail)?;
-            let pipes = child.stdin.take().zip(child.stdout.take());
-            let (input, output) = pipes.ok_or("JavaScript startet nicht.")?;
-            (child, input, output)
+        let (process, input, output) = {
+            let program = std::env::current_exe().map_err(fail)?;
+            let child = soryn_sandbox::spawn(&program, &["--skript-prozess"]).map_err(fail)?;
+            (child.process, child.input, child.output)
         };
         let (sender, replies) = mpsc::channel();
         std::thread::spawn(move || {
@@ -287,7 +272,7 @@ impl Remote {
             next: None,
             dead: false,
             #[cfg(not(test))]
-            child,
+            process,
         };
         let mut start = Writer::default();
         start.text(url);
@@ -336,10 +321,7 @@ impl Remote {
         self.dead = true;
         self.next = None;
         #[cfg(not(test))]
-        {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        self.process.stop();
     }
 
     pub fn run(&mut self, page: &mut Page, scripts: &[String]) -> Effects {
@@ -408,6 +390,18 @@ impl Drop for Remote {
     }
 }
 
+/// Für die Prüfung im Test: was geht nach der Sperre noch?
+pub fn probe() -> String {
+    let locked = soryn_sandbox::lock_down();
+    let file = std::fs::File::open(std::env::current_exe().unwrap_or_default());
+    let file = file.is_ok();
+    let new_file = std::env::temp_dir().join("soryn-probe");
+    let write = std::fs::write(new_file, b"x").is_ok();
+    let network = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
+    let program = std::process::Command::new("true").status().is_ok();
+    format!("gesperrt={locked:?} lesen={file} schreiben={write} netz={network} programm={program}")
+}
+
 /// Einstieg des Skript-Prozesses: erst vorbereiten, dann absperren, dann
 /// arbeiten.
 pub fn run_process() -> Result<(), String> {
@@ -415,7 +409,7 @@ pub fn run_process() -> Result<(), String> {
     if let Ok(mut script) = Script::new("about:blank") {
         script.run(&mut Page::parse(""), &["new Date().toString()".into()]);
     }
-    crate::sandbox::lock_down()?;
+    soryn_sandbox::lock_down()?;
     serve(std::io::stdin().lock(), std::io::stdout().lock());
     Ok(())
 }

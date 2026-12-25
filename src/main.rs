@@ -15,7 +15,6 @@ mod load;
 mod output;
 mod passwords;
 mod pdf;
-mod sandbox;
 mod tabs;
 mod trail;
 mod vault;
@@ -32,7 +31,7 @@ fn main() -> ExitCode {
         // Nur für den Browser selbst: Skripte laufen als eigener Prozess.
         ["--skript-prozess"] => worker::run_process(),
         ["--skript-probe"] => {
-            println!("{}", sandbox::probe());
+            println!("{}", worker::probe());
             Ok(())
         }
         ["--screenshot", file, address] => screenshot(file, address, false),

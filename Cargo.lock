@@ -3647,17 +3647,25 @@ dependencies = [
  "hayro",
  "image",
  "jpeg-decoder",
- "libc",
  "noryx",
  "png 0.17.16",
- "seccompiler",
  "softbuffer",
+ "soryn-sandbox",
  "tao",
  "ureq",
  "url",
  "winit",
  "wry",
  "zeroize",
+]
+
+[[package]]
+name = "soryn-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "seccompiler",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
