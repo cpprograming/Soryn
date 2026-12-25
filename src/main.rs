@@ -7,6 +7,7 @@ mod passwords;
 mod pdf;
 mod trail;
 mod vault;
+mod video;
 mod window;
 
 use std::process::ExitCode;
@@ -18,6 +19,8 @@ fn main() -> ExitCode {
         ["--screenshot", file, address] => screenshot(file, address, false),
         ["--screenshot-ganz", file, address] => screenshot(file, address, true),
         ["--filter-aktualisieren"] => filter::update(),
+        // Wird von Soryn selbst als eigener Prozess gestartet.
+        ["--video", address] => video::run(address),
         [address] if !address.starts_with('-') => window::run(address),
         _ => Err("Aufruf: soryn [ADRESSE] | soryn --screenshot[-ganz] BILD.png ADRESSE | soryn --filter-aktualisieren".into()),
     };

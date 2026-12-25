@@ -6,6 +6,7 @@ use crate::load::{self, Loaded};
 use crate::passwords::Passwords;
 use crate::trail::Step;
 use crate::vault::Cost;
+use crate::video;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +42,8 @@ struct App {
     start: String,
     /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
     request: u64,
+    /// Das offene YouTube-Fenster (ein eigener Prozess).
+    video: Option<std::process::Child>,
     passwords: Option<Passwords>,
     clipboard: Option<arboard::Clipboard>,
     /// Wann die Zwischenablage wieder geleert wird und was darin liegen soll.
@@ -63,6 +66,7 @@ pub fn run(start: &str) -> Result<(), String> {
         blocker: Arc::default(),
         start: start.to_string(),
         request: 0,
+        video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
         clipboard: None,
         clear_clipboard: None,
@@ -77,6 +81,7 @@ pub fn run(start: &str) -> Result<(), String> {
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     // Beim Beenden kein Passwort in der Zwischenablage zurücklassen.
     app.wipe_clipboard();
+    app.close_video();
     app.error.map_or(Ok(()), Err)
 }
 
@@ -101,8 +106,38 @@ impl App {
         self.redraw();
     }
 
+    /// Höchstens ein Videofenster, damit der Speicher begrenzt bleibt.
+    fn open_video(&mut self, url: &Url) {
+        self.close_video();
+        let child = std::env::current_exe().and_then(|program| {
+            std::process::Command::new(program)
+                .args(["--video", url.as_str()])
+                .spawn()
+        });
+        self.browser.message = Some(match child {
+            Ok(child) => {
+                self.video = Some(child);
+                "YouTube läuft in einem eigenen Fenster.".into()
+            }
+            Err(e) => format!("Videofenster startet nicht: {e}"),
+        });
+        self.redraw();
+    }
+
+    fn close_video(&mut self) {
+        if let Some(mut child) = self.video.take() {
+            // Schlägt nur fehl, wenn das Fenster schon zu ist.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     fn navigate(&mut self, url: Url) {
         self.browser.input = None;
+        if video::is_youtube(&url) && cfg!(feature = "video") {
+            self.open_video(&url);
+            return;
+        }
         self.open(url, true);
     }
 
@@ -392,7 +427,7 @@ impl ApplicationHandler<Done> for App {
                 self.screen = Some(screen);
                 let start = std::mem::take(&mut self.start);
                 match load::parse_input(&start) {
-                    Ok(url) => self.open(url, true),
+                    Ok(url) => self.navigate(url),
                     Err(message) => {
                         let url = self.browser.url.clone();
                         self.browser.show_error(url, &message);

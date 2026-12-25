@@ -47,6 +47,17 @@ Die Einträge liegen verschlüsselt (Argon2id, XChaCha20-Poly1305) in
 Schlüsseldatei) sind sie verloren.** Der Code wurde noch nicht von Dritten
 geprüft. Gegen Schadprogramme auf deinem Rechner hilft keine Verschlüsselung.
 
+## YouTube
+
+YouTube-Adressen und `yt suchwort` öffnen ein eigenes Fenster mit der
+Web-Ansicht des Systems und YouTubes eigenem Player (mit Werbung). Es ist immer
+höchstens eines offen; beim Schließen wird sein Speicher ganz frei. Google
+lehnt Anmeldungen in eingebetteten Browsern manchmal ab.
+
+Unter Linux braucht der Bau `libwebkit2gtk-4.1-dev`, unter Windows ist
+WebView2 nötig (bei Windows 11 dabei). Ohne Videofenster bauen:
+`cargo build --release --no-default-features`.
+
 ## PDF
 
 PDF-Dateien öffnen sich wie Webseiten (Datei oder Adresse). `+`/`-` vergrößert,

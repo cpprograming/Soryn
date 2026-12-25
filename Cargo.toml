@@ -5,6 +5,11 @@ edition = "2021"
 description = "Schlanker Webbrowser auf Basis der Noryx-Engine"
 publish = false
 
+[features]
+default = ["video"]
+# YouTube-Fenster. Unter Linux braucht das libwebkit2gtk-4.1-dev.
+video = ["dep:tao", "dep:wry"]
+
 [dependencies]
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 argon2 = { version = "0.5", features = ["zeroize"] }
@@ -18,6 +23,8 @@ softbuffer = "0.4"
 ureq = { version = "3", default-features = false, features = ["gzip", "rustls", "platform-verifier"] }
 url = "2"
 winit = "0.30"
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
 zeroize = "1"
 
 # Klein und schnell: weniger Programmcode bedeutet auch weniger Arbeitsspeicher.

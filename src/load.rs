@@ -27,6 +27,7 @@ const START_PAGE: &str = "<title>Soryn</title>
 <p><b>Leertaste</b> drücken: Adresse oder Suche tippen, oder die Zahl eines Links.</p>
 <ul>
 <li><a href='https://example.com/'>example.com</a></li>
+<li><a href='https://www.youtube.com/'>YouTube</a> (suchen: <b>yt</b> und Suchwort)</li>
 </ul>
 <p><small>Bei offenem Feld führen die Pfeiltasten durch deine Spur. Esc schließt.<br>Passwörter: Leertaste, dann <b>pw</b></small></p>";
 
@@ -50,6 +51,14 @@ pub fn parse_input(input: &str) -> Result<Url, String> {
     let has_scheme = ["http://", "https://", "file://", "about:"]
         .iter()
         .any(|s| input.starts_with(s));
+    // „yt katzen“ sucht auf YouTube.
+    if let Some(query) = input.strip_prefix("yt ") {
+        return Url::parse_with_params(
+            "https://www.youtube.com/results",
+            [("search_query", query.trim())],
+        )
+        .map_err(|e| e.to_string());
+    }
     // Ohne Punkt oder mit Leerzeichen ist es eine Suche.
     let host = input.split(['/', ':']).next().unwrap_or("");
     let is_address =

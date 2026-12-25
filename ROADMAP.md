@@ -121,8 +121,9 @@ PDFs direkt in Soryn lesen, Seite für Seite berechnet, mit geringem Speicher.
 Drucken, verschlüsselte Dateien.
 
 ### 4d. YouTube
-Noryx kann keine Videos abspielen und hat noch kein JavaScript. Der Weg
-(externer Player oder System-WebView) ist noch zu entscheiden.
+**Gebaut:** eigener Prozess mit der Web-Ansicht des Systems (nicht Noryx),
+YouTubes Player samt Werbung. Speicher nur, solange das Fenster offen ist.
+Offen: mit echtem YouTube auf allen drei Plattformen testen und messen.
 
 ### 5. Sicherheit
 Webinhalte in einem eingeschränkten Prozess, Fuzzing der Parser, Grenzen für
