@@ -1,7 +1,7 @@
 //! Adressen auflösen und Seiten laden.
 
 use crate::filter::{Blocker, Kind};
-use noryx::dom::StyleSource;
+use noryx::dom::{ScriptSource, StyleSource};
 use noryx::{Image, Page};
 use std::collections::HashMap;
 use std::io::Read;
@@ -13,6 +13,9 @@ use url::Url;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Von HTML wird weniger gelesen als von PDF-Dateien.
 const MAX_TEXT: usize = 8 * 1024 * 1024;
+const MAX_SCRIPTS: usize = 64;
+/// So viel Skript-Text je Seite höchstens.
+const MAX_SCRIPT_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SHEETS: usize = 32;
 const MAX_IMAGES: usize = 100;
 const MAX_PIXELS: usize = 16_000_000;
@@ -36,6 +39,10 @@ const START_PAGE: &str = "<title>Soryn</title>
 <p><small>Bei offenem Feld führen die Pfeiltasten durch deine Spur. Esc schließt.<br>Passwörter: Leertaste, dann <b>pw</b></small></p>";
 
 pub struct Loaded {
+    /// Quelltext der Skripte in ihrer Reihenfolge.
+    pub scripts: Vec<String>,
+    /// Die Seite braucht JavaScript (Skripte oder `onclick`).
+    pub scripted: bool,
     pub url: Url,
     pub page: Page,
     /// Bei PDF-Dateien der Dateiinhalt; `page` ist dann leer.
@@ -96,7 +103,7 @@ pub fn download(url: &Url) -> Result<Vec<u8>, String> {
 }
 
 /// `blocker` ist `None`, wenn das Blockieren ausgeschaltet ist.
-pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
+pub fn load(url: &Url, blocker: Option<&Blocker>, js: bool) -> Result<Loaded, String> {
     let (url, bytes) = read(url)?;
     if bytes.starts_with(b"%PDF-") {
         return Ok(Loaded {
@@ -104,11 +111,15 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
             page: Page::parse(""),
             pdf: Some(bytes),
             blocked: 0,
+            scripts: Vec::new(),
+            scripted: false,
         });
     }
     let mut bytes = bytes;
     bytes.truncate(MAX_TEXT);
-    let dom = noryx::html::parse(&decode(bytes));
+    let mut dom = noryx::html::parse(&decode(bytes));
+    // Die eigene Startseite und Fehlerseiten brauchen keine Skripte.
+    dom.scripting = js && url.scheme() != "about";
 
     let sheets: Vec<String> = dom
         .style_sources()
@@ -154,6 +165,38 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
         |bytes| decode_image(&bytes, &pixels).map(Arc::new),
     );
 
+    let mut scripts = Vec::new();
+    if dom.scripting {
+        let sources = dom.script_sources();
+        let names = sources
+            .iter()
+            .filter_map(|s| match s {
+                ScriptSource::Src(src) => Some(src.clone()),
+                ScriptSource::Inline(_) => None,
+            })
+            .collect();
+        let fetched = fetch_all(
+            &url,
+            names,
+            MAX_SCRIPTS,
+            |target| allowed(target, Kind::Script),
+            |bytes| Some(decode(bytes)),
+        );
+        let mut left = MAX_SCRIPT_TEXT;
+        for source in sources {
+            let code = match source {
+                ScriptSource::Inline(code) => code,
+                ScriptSource::Src(src) => fetched.get(&src).cloned().unwrap_or_default(),
+            };
+            if !code.is_empty() && code.len() <= left {
+                left -= code.len();
+                scripts.push(code);
+            }
+        }
+    }
+    let scripted = dom.scripting
+        && (!scripts.is_empty() || dom.all_elements().any(|e| e.attr("onclick").is_some()));
+
     if url.scheme() == "about" {
         let pixels = AtomicUsize::new(MAX_PIXELS);
         if let Some(logo) = decode_image(LOGO, &pixels) {
@@ -171,6 +214,8 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
         page,
         pdf: None,
         blocked,
+        scripts,
+        scripted,
     })
 }
 

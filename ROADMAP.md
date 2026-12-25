@@ -133,7 +133,7 @@ messen; Sparmodus der Web-Ansicht; Anmeldung prüfen.
 2. ✔ Sehr viele Tabs: nur der sichtbare belegt viel Speicher, schlafende merken
    sich Adresse, Titel und Scrollposition; übersichtliche Liste mit Suche,
    kinderleicht zu bedienen.
-3. JavaScript, danach ehrlicher Vergleich mit Chrome. Erst damit können
+3. JavaScript (erste Fassung gebaut), danach ehrlicher Vergleich mit Chrome. Erst damit können
    Webseiten Webcam und Mikrofon benutzen (mit Erlaubnisfrage).
 4. Viel später: Chrome-Erweiterungen (ohne Chrome), erst einfache, dann die
    beliebtesten. Alle werden nicht laufen.
@@ -149,6 +149,12 @@ Spart Speicher, rechnet aber deutlich langsamer als die JS-Engine von Chrome.
 Der Werbeblocker ersetzt Werbeskripte dann durch leere lokale Attrappen, damit
 die Seite weiterläuft. Werbenetzwerken wird nie eine Anzeige vorgetäuscht.
 **Fertig, wenn:** einfache interaktive Seiten funktionieren.
+
+**Erste Fassung gebaut** (QuickJS): Dokumentbaum, Ereignisse, Timer. Gemessen
+mit `bench/js.html` unter Linux: Rechenschleife 132 ms (Chromium 159: 30–39 ms),
+2000 Listeneinträge 5 ms (Chromium 2–6 ms). Seite mit Skript: rund 1,5 MB mehr
+Speicher. Offen, in dieser Reihenfolge: Eingabefelder und Formulare, `fetch`
+und Cookies, eigener abgeschotteter Prozess, weitere Schnittstellen.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
 Nach Bedarf und gemessenem Nutzen.

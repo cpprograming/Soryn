@@ -19,6 +19,7 @@ pub const LINES: &[(&str, &str)] = &[
     ("Strg+B", "Werbeblocker aus und an"),
     ("lz   pw", "Lesezeichen, Passwörter"),
     ("später", "weggeräumte Tabs"),
+    ("js aus / an", "JavaScript abschalten, einschalten"),
     ("vergessen", "Gelesenes löschen"),
     ("merken aus / an", "Gelesenes nicht mehr speichern"),
 ];

@@ -38,6 +38,7 @@ const LISTS: [&str; 2] = [
 pub enum Kind {
     Stylesheet,
     Image,
+    Script,
 }
 
 struct Rule {
@@ -48,6 +49,7 @@ struct Rule {
     third_party: Option<bool>,
     stylesheet: bool,
     image: bool,
+    script: bool,
     /// Nur wenige Regeln brauchen das, deshalb ausgelagert.
     domains: Option<Box<Domains>>,
 }
@@ -239,17 +241,20 @@ fn add_rule(index: &mut Index, line: &str) {
         third_party: None,
         stylesheet: true,
         image: true,
+        script: true,
         domains: None,
     };
     let (mut wanted_css, mut wanted_image, mut typed) = (false, false, false);
+    let mut wanted_script = false;
     for option in options.split(',').filter(|o| !o.is_empty()) {
         match option {
             "third-party" | "3p" => rule.third_party = Some(true),
             "~third-party" | "1p" => rule.third_party = Some(false),
             "image" => (wanted_image, typed) = (true, true),
             "stylesheet" | "css" => (wanted_css, typed) = (true, true),
+            "script" => (wanted_script, typed) = (true, true),
             // Diese Arten lädt Soryn noch nicht.
-            "script" | "xmlhttprequest" | "subdocument" | "ping" | "media" | "font" | "object"
+            "xmlhttprequest" | "subdocument" | "ping" | "media" | "font" | "object"
             | "websocket" | "other" => typed = true,
             _ => match option.strip_prefix("domain=") {
                 Some(list) => {
@@ -266,8 +271,8 @@ fn add_rule(index: &mut Index, line: &str) {
         }
     }
     if typed {
-        (rule.stylesheet, rule.image) = (wanted_css, wanted_image);
-        if !wanted_css && !wanted_image {
+        (rule.stylesheet, rule.image, rule.script) = (wanted_css, wanted_image, wanted_script);
+        if !wanted_css && !wanted_image && !wanted_script {
             return;
         }
     }
@@ -366,6 +371,7 @@ impl Rule {
         let wanted = match request.kind {
             Kind::Stylesheet => self.stylesheet,
             Kind::Image => self.image,
+            Kind::Script => self.script,
         };
         let third = site(request.host) != site(request.page_host);
         let on =
@@ -506,5 +512,19 @@ mod tests {
     fn hostile_patterns_finish_quickly() {
         let pattern = "*a".repeat(50) + "b";
         assert!(!glob(&pattern, &"a".repeat(20_000), false, false));
+    }
+
+    #[test]
+    fn script_rules_block_only_scripts() {
+        let mut index = Index::default();
+        add_rule(&mut index, "||spion.test^$script");
+        let url = url::Url::parse("https://spion.test/a.js").unwrap();
+        let page = url::Url::parse("https://a.test/").unwrap();
+        let blocker = Blocker {
+            block: index,
+            ..Blocker::default()
+        };
+        assert!(blocker.blocks(&page, &url, Kind::Script));
+        assert!(!blocker.blocks(&page, &url, Kind::Image));
     }
 }

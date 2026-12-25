@@ -19,6 +19,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pw import ", "Passwörter importieren"),
     ("später", "Weggeräumte Tabs"),
     ("hilfe", "Alle Möglichkeiten und Tasten"),
+    ("js aus", "JavaScript abschalten"),
+    ("js an", "JavaScript einschalten"),
     ("vergessen", "Gelesenes und Später löschen"),
 ];
 

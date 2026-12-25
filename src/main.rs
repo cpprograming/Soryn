@@ -46,7 +46,11 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
     const HEIGHT: usize = 700;
     let mut browser = browser::Browser::new();
     let blocker = filter::Blocker::load();
-    browser.show(load::load(&load::parse_input(address)?, Some(&blocker))?);
+    browser.show(load::load(
+        &load::parse_input(address)?,
+        Some(&blocker),
+        true,
+    )?);
     if all {
         browser.layout_all(WIDTH as f32);
     }

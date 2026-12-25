@@ -6,6 +6,8 @@ use crate::load::{self, Loaded};
 use crate::pdf::PdfView;
 use crate::tabs::{self, Tabs};
 use crate::trail::Step;
+use noryx::dom::NodeId;
+use noryx::js::{Effects, Script};
 use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
 use url::Url;
@@ -17,7 +19,20 @@ pub const TAB_BUTTONS: f32 = 70.0;
 /// Höhe einer Zeile der Tab-Liste.
 const ROW: f32 = 36.0;
 
+/// Etwas Anklickbares auf der Seite.
+pub struct Hit {
+    pub node: Option<NodeId>,
+    /// Fehlt bei einem reinen Knopf.
+    pub url: Option<Url>,
+}
+
 pub struct Browser {
+    /// JavaScript der offenen Seite; verschwindet mit ihr.
+    script: Option<Script>,
+    /// Seit wann die Seite da ist.
+    shown: std::time::Instant,
+    /// Von der Seite gewünschtes Ziel.
+    navigate: Option<Url>,
     pub fonts: Fonts,
     pub url: Url,
     page: Page,
@@ -50,6 +65,9 @@ pub struct Browser {
 impl Browser {
     pub fn new() -> Browser {
         Browser {
+            script: None,
+            navigate: None,
+            shown: std::time::Instant::now(),
             fonts: Fonts::new(),
             url: Url::parse("about:start").expect("feste Adresse"),
             page: Page::parse(""),
@@ -73,6 +91,9 @@ impl Browser {
     }
 
     pub fn show(&mut self, loaded: Loaded) {
+        self.script = None;
+        self.navigate = None;
+        self.shown = std::time::Instant::now();
         self.url = loaded.url;
         self.page = loaded.page;
         self.pdf = None;
@@ -88,11 +109,72 @@ impl Browser {
         self.list = None;
         self.scroll = 0.0;
         self.loading = false;
+        if loaded.scripted {
+            match Script::new(self.url.as_str()) {
+                Ok(mut script) => {
+                    let effects = script.run(&mut self.page, &loaded.scripts);
+                    self.script = Some(script);
+                    self.apply(effects);
+                }
+                Err(message) => self.message = Some(message),
+            }
+        }
+    }
+
+    fn apply(&mut self, effects: Effects) {
+        if effects.changed {
+            self.list = None;
+        }
+        if let Some(alert) = effects.alert {
+            self.message = Some(format!("Seite meldet: {alert}"));
+        }
+        if let Some(to) = effects.navigate {
+            // Keine Seite darf sich in einer Schleife selbst neu laden.
+            let again = |target: &Url| {
+                *target == self.url && self.shown.elapsed() < std::time::Duration::from_secs(3)
+            };
+            self.navigate = self.resolve(&to).filter(|target| !again(target));
+        }
+    }
+
+    /// Wohin die Seite selbst wechseln will.
+    pub fn take_navigation(&mut self) -> Option<Url> {
+        self.navigate.take()
+    }
+
+    pub fn script_deadline(&self) -> Option<std::time::Instant> {
+        self.script.as_ref()?.deadline()
+    }
+
+    /// Führt fällige Timer der Seite aus.
+    pub fn tick(&mut self) {
+        if let Some(script) = &mut self.script {
+            let effects = script.tick(&mut self.page);
+            self.apply(effects);
+        }
+    }
+
+    /// Ein Klick: erst darf die Seite reagieren, dann folgt das Ziel.
+    pub fn activate(&mut self, hit: Hit) -> Option<Url> {
+        let mut follow = true;
+        if let (Some(script), Some(node)) = (&mut self.script, hit.node) {
+            let (wanted, effects) = script.click(&mut self.page, node);
+            follow = wanted;
+            self.apply(effects);
+        }
+        let url = hit.url.filter(|_| follow)?;
+        // Ein Sprung innerhalb der Seite darf sie nicht neu laden.
+        let same_page = self.script.is_some()
+            && url.fragment().is_some()
+            && url.as_str().split('#').next() == self.url.as_str().split('#').next();
+        (!same_page).then_some(url)
     }
 
     /// Zeigt eine eigene Übersicht, ohne sie in die Spur aufzunehmen.
     pub fn show_internal(&mut self, html: &str) {
         self.remember_scroll();
+        // Skripte dürfen eigene Seiten nie sehen.
+        self.script = None;
         self.page = Page::parse(html);
         self.internal = true;
         self.pdf = None;
@@ -107,6 +189,8 @@ impl Browser {
             page: Page::parse(&load::error_page(message)),
             pdf: None,
             blocked: 0,
+            scripts: Vec::new(),
+            scripted: false,
         });
     }
 
@@ -154,6 +238,8 @@ impl Browser {
     /// Verwirft die Seite, solange eine andere lädt.
     pub fn clear(&mut self, url: Url) {
         self.url = url;
+        self.script = None;
+        self.navigate = None;
         self.page = Page::parse("");
         self.pdf = None;
         self.list = None;
@@ -244,14 +330,32 @@ impl Browser {
         self.scroll = target.min((height - view).max(0.0));
     }
 
-    /// Das Linkziel an einer Fensterposition.
-    pub fn link_at(&mut self, x: f32, y: f32, width: f32) -> Option<Url> {
+    /// Was an einer Fensterposition anklickbar ist.
+    pub fn link_at(&mut self, x: f32, y: f32, width: f32) -> Option<Hit> {
         if y < BAR {
             return None;
         }
         let page_y = y - BAR + self.scroll;
-        let href = self.layout(width, page_y).link_at(x, page_y)?.to_string();
-        self.resolve(&href)
+        let list = self.layout(width, page_y);
+        let link = list.links.iter().find(|l| {
+            let r = &l.rect;
+            x >= r.x && x < r.x + r.w && page_y >= r.y && page_y < r.y + r.h
+        })?;
+        let (href, node) = (link.href.clone(), link.node);
+        self.hit(&href, node)
+    }
+
+    fn hit(&self, href: &str, node: NodeId) -> Option<Hit> {
+        let url = if href.is_empty() {
+            None
+        } else {
+            self.resolve(href)
+        };
+        let scripted = self.script.is_some();
+        (url.is_some() || scripted).then(|| Hit {
+            node: scripted.then_some(node),
+            url,
+        })
     }
 
     fn resolve(&self, href: &str) -> Option<Url> {
@@ -260,30 +364,32 @@ impl Browser {
     }
 
     /// Die sichtbaren Links in Lesereihenfolge; Platz 0 hat die Nummer 1.
-    fn hints(&mut self, width: f32, height: f32) -> Vec<(Rect, Url)> {
+    fn hints(&mut self, width: f32, height: f32) -> Vec<(Rect, Hit)> {
         let (top, bottom) = (self.scroll, self.scroll + height - BAR);
         self.layout(width, bottom);
         let (_, list) = self.list.as_ref().expect("gerade berechnet");
-        let mut hints: Vec<(Rect, Url)> = Vec::new();
-        let mut previous = "";
+        let mut found = Vec::new();
+        let mut previous = None;
         for link in &list.links {
             if link.rect.y + link.rect.h <= top || link.rect.y >= bottom {
                 continue;
             }
             // Ein umgebrochener Link bekommt nur eine Nummer.
-            if *link.href == *previous {
+            let this = Some((link.node, link.href.clone()));
+            if this == previous {
                 continue;
             }
-            previous = &link.href;
-            if let Some(url) = self.resolve(&link.href) {
-                hints.push((link.rect, url));
-            }
+            previous = this;
+            found.push((link.rect, link.href.clone(), link.node));
         }
-        hints
+        found
+            .into_iter()
+            .filter_map(|(rect, href, node)| Some((rect, self.hit(&href, node)?)))
+            .collect()
     }
 
     /// Schließt das Feld und sagt, wohin die Eingabe führt.
-    pub fn submit(&mut self, width: f32, height: f32) -> Option<Result<Url, String>> {
+    pub fn submit(&mut self, width: f32, height: f32) -> Option<Result<Hit, String>> {
         let input = self.input.take()?;
         let input = input.trim();
         if input.is_empty() {
@@ -300,7 +406,10 @@ impl Browser {
                 return Some(Ok(hints.swap_remove(number - 1).1));
             }
         }
-        Some(load::parse_input(input))
+        Some(load::parse_input(input).map(|url| Hit {
+            node: None,
+            url: Some(url),
+        }))
     }
 
     /// Zeichnet in logischer Größe; `canvas` ist `width` x `height` groß.
@@ -571,5 +680,55 @@ impl Browser {
                 .unwrap_or_else(|| address.strip_prefix("https://").unwrap_or(address));
             canvas.text(&self.fonts, text, x, y + 17.0, 13.0, false, 0xf0f0f0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(html: &str, script: &str) -> Browser {
+        let mut page = Page::parse(html);
+        page.dom.scripting = true;
+        let mut browser = Browser::new();
+        browser.show(Loaded {
+            url: Url::parse("https://a.test/seite").unwrap(),
+            page,
+            pdf: None,
+            blocked: 0,
+            scripts: vec![script.to_string()],
+            scripted: true,
+        });
+        browser
+    }
+
+    #[test]
+    fn a_page_cannot_reload_itself_in_a_loop() {
+        let mut browser = open("<p>x</p>", "location.reload();");
+        assert!(browser.take_navigation().is_none());
+    }
+
+    #[test]
+    fn buttons_work_by_number_and_scripts_end_with_the_page() {
+        let mut browser = open(
+            "<button id=k>Los</button> <a href='#oben'>oben</a> <a href='/weiter'>weiter</a>",
+            "document.getElementById('k').onclick = () => alert('gedrückt');
+             setTimeout(() => { location.href = '/von-selbst'; }, 0);",
+        );
+        assert_eq!(
+            browser.take_navigation().unwrap().as_str(),
+            "https://a.test/von-selbst"
+        );
+        let mut number = |n: &str| {
+            browser.input = Some(n.to_string());
+            let hit = browser.submit(800.0, 600.0).unwrap().unwrap();
+            let url = browser.activate(hit);
+            (url.map(|u| u.path().to_string()), browser.message.take())
+        };
+        assert_eq!(number("1"), (None, Some("Seite meldet: gedrückt".into())));
+        assert_eq!(number("2").0, None, "Sprung in der Seite lädt nicht neu");
+        assert_eq!(number("3").0.as_deref(), Some("/weiter"));
+        browser.show_internal("<p>Passwörter</p>");
+        assert!(browser.script.is_none() && browser.script_deadline().is_none());
     }
 }

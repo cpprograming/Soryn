@@ -56,6 +56,8 @@ struct App {
     notice: Option<String>,
     /// Nur während einer Suche im Speicher.
     visits: Option<Vec<Visit>>,
+    /// `js aus` schaltet JavaScript ab.
+    js: bool,
     /// Hilfe durch Halten der Leertaste.
     holding: bool,
     /// Das offene YouTube-Fenster (ein eigener Prozess).
@@ -87,6 +89,7 @@ pub fn run(start: &str) -> Result<(), String> {
         notice: None,
         visits: None,
         holding: false,
+        js: filter::data_directory().is_none_or(|d| !d.join("js.aus").exists()),
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
         clipboard: None,
@@ -205,6 +208,24 @@ impl App {
         let folder = filter::data_directory();
         match command {
             "hilfe" | "?" => self.browser.help = true,
+            "js aus" | "js an" => {
+                self.js = command == "js an";
+                if let Some(folder) = &folder {
+                    let marker = folder.join("js.aus");
+                    if self.js {
+                        let _ = std::fs::remove_file(marker);
+                    } else if let Err(e) = crate::vault::write_private(&marker, b"") {
+                        self.browser.message = Some(e);
+                    }
+                }
+                self.browser.input = None;
+                self.reload();
+                self.notice = Some(if self.js {
+                    "JavaScript ist an.".into()
+                } else {
+                    "JavaScript ist aus.".into()
+                });
+            }
             "später" => {
                 if let Some(folder) = &folder {
                     self.browser
@@ -402,10 +423,11 @@ impl App {
         self.browser.loading = true;
         self.pending = visit.then(|| url.clone());
         let (request, proxy) = (self.request, self.proxy.clone());
+        let js = self.js;
         let blocker = self.browser.blocking.then(|| self.blocker.clone());
         std::thread::spawn(move || {
             let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
-            let result = load::load(&url, blocker);
+            let result = load::load(&url, blocker, js);
             // Schlägt nur fehl, wenn das Fenster schon zu ist.
             let _ = proxy.send_event(Done {
                 request,
@@ -458,6 +480,17 @@ impl App {
         self.open(url, true);
     }
 
+    /// Nach Skripten: Titel nachziehen und gewünschte Wechsel ausführen.
+    fn after_script(&mut self) {
+        if let Some(screen) = &self.screen {
+            screen.window.set_title(&self.browser.title());
+        }
+        if let Some(url) = self.browser.take_navigation() {
+            self.navigate(url);
+        }
+        self.redraw();
+    }
+
     fn step(&mut self, step: Step) {
         self.browser.remember_scroll();
         if let Some(url) = self.browser.tabs.trail_mut().step(step) {
@@ -495,7 +528,12 @@ impl App {
         }
         let (width, height, _) = self.size();
         match self.browser.submit(width.floor(), height) {
-            Some(Ok(url)) => self.navigate(url),
+            Some(Ok(hit)) => {
+                if let Some(url) = self.browser.activate(hit) {
+                    self.navigate(url);
+                }
+                self.after_script();
+            }
             Some(Err(message)) => {
                 let url = self.browser.url.clone();
                 self.browser.show_error(url, &message);
@@ -816,7 +854,12 @@ impl ApplicationHandler<Done> for App {
             }
             self.redraw();
         }
+        if self.browser.script_deadline().is_some_and(|d| d <= now) {
+            self.browser.tick();
+            self.after_script();
+        }
         let next = [
+            self.browser.script_deadline(),
             self.clear_clipboard.as_ref().map(|c| c.0),
             self.passwords.as_ref().and_then(Passwords::deadline),
         ];
@@ -883,6 +926,12 @@ impl ApplicationHandler<Done> for App {
             let url = done.result.as_ref().map_or(&done.url, |l| &l.url);
             self.browser.tabs.trail_mut().visit(url.clone());
         }
+        // Während fremder Code läuft, soll kein offener Tresor im Speicher sein.
+        if done.result.as_ref().is_ok_and(|l| l.scripted) {
+            if let Some(passwords) = &mut self.passwords {
+                passwords.lock();
+            }
+        }
         // Beim Zurückkehren dort weiterlesen, wo man war.
         let resume = (!done.visit).then(|| self.browser.tabs.trail().scroll());
         match done.result {
@@ -905,10 +954,7 @@ impl ApplicationHandler<Done> for App {
                 .and_then(|()| later::remove(&folder, &url));
         }
         self.save_session();
-        if let Some(screen) = &self.screen {
-            screen.window.set_title(&self.browser.title());
-        }
-        self.redraw();
+        self.after_script();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -997,11 +1043,15 @@ impl ApplicationHandler<Done> for App {
                         self.browser.input = Some(String::new());
                         self.redraw();
                     }
-                } else if let Some(url) = self.browser.link_at(x, y, width.floor()) {
-                    if behind {
-                        self.open_behind(url);
-                    } else {
-                        self.navigate(url);
+                } else if let Some(hit) = self.browser.link_at(x, y, width.floor()) {
+                    match hit.url.clone() {
+                        Some(url) if behind => self.open_behind(url),
+                        _ => {
+                            if let Some(url) = self.browser.activate(hit) {
+                                self.navigate(url);
+                            }
+                            self.after_script();
+                        }
                     }
                 }
             }

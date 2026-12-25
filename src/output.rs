@@ -292,6 +292,8 @@ mod tests {
             page: Page::parse(&html),
             pdf: None,
             blocked: 0,
+            scripts: Vec::new(),
+            scripted: false,
         });
         let pdf = print_document(&mut browser).unwrap();
         // Unser eigener PDF-Anzeiger muss das lesen können.
