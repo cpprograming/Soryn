@@ -13,6 +13,10 @@ pub const LINES: &[(&str, &str)] = &[
     ("yt Suchwort", "auf YouTube suchen"),
     ("Tab", "alle Tabs ansehen und suchen"),
     ("Strg+T  Strg+W", "Tab öffnen, schließen"),
+    (
+        "Feld anklicken",
+        "tippen, Tab springt weiter, Enter sendet, Esc verlässt",
+    ),
     ("Strg+Klick", "Link in neuem Tab (gleiche Gruppe)"),
     ("Strg+D", "Seite als Lesezeichen merken"),
     ("Strg+S  Strg+P", "Foto, Drucken"),

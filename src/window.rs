@@ -1,12 +1,12 @@
 //! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
 
 use crate::bookmarks;
-use crate::browser::{Browser, BAR, TAB_BUTTONS};
+use crate::browser::{Browser, Edit, BAR, TAB_BUTTONS};
 use crate::filter::{self, Blocker};
 use crate::finder::{self, Target};
 use crate::history::{self, Visit};
 use crate::later;
-use crate::load::{self, Loaded};
+use crate::load::{self, Loaded, Post};
 use crate::output;
 use crate::passwords::Passwords;
 use crate::tabs::Tabs;
@@ -56,6 +56,8 @@ struct App {
     notice: Option<String>,
     /// Nur während einer Suche im Speicher.
     visits: Option<Vec<Visit>>,
+    /// Formulardaten für das nächste Laden.
+    post: Option<Post>,
     /// `js aus` schaltet JavaScript ab.
     js: bool,
     /// Hilfe durch Halten der Leertaste.
@@ -89,6 +91,7 @@ pub fn run(start: &str) -> Result<(), String> {
         notice: None,
         visits: None,
         holding: false,
+        post: None,
         js: filter::data_directory().is_none_or(|d| !d.join("js.aus").exists()),
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
@@ -240,7 +243,10 @@ impl App {
                 let result = folder
                     .ok_or("Kein Ordner gefunden.".to_string())
                     .and_then(|f| match command {
-                        "vergessen ja" => history::forget(&f).and_then(|()| later::clear(&f)),
+                        "vergessen ja" => {
+                            load::forget_cookies();
+                            history::forget(&f).and_then(|()| later::clear(&f))
+                        }
                         _ => history::remember(&f, command == "merken an"),
                     });
                 self.visits = None;
@@ -424,10 +430,11 @@ impl App {
         self.pending = visit.then(|| url.clone());
         let (request, proxy) = (self.request, self.proxy.clone());
         let js = self.js;
+        let post = self.post.take();
         let blocker = self.browser.blocking.then(|| self.blocker.clone());
         std::thread::spawn(move || {
             let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
-            let result = load::load(&url, blocker, js);
+            let result = load::load(&url, blocker, js, post.as_ref());
             // Schlägt nur fehl, wenn das Fenster schon zu ist.
             let _ = proxy.send_event(Done {
                 request,
@@ -473,6 +480,8 @@ impl App {
     fn navigate(&mut self, url: Url) {
         self.browser.input = None;
         if youtube::is_youtube(&url) {
+            // Formulardaten dürfen nicht beim nächsten Ziel landen.
+            self.post = None;
             self.open_video(&url);
             return;
         }
@@ -485,7 +494,8 @@ impl App {
         if let Some(screen) = &self.screen {
             screen.window.set_title(&self.browser.title());
         }
-        if let Some(url) = self.browser.take_navigation() {
+        if let Some((url, post)) = self.browser.take_navigation() {
+            self.post = post;
             self.navigate(url);
         }
         self.redraw();
@@ -708,7 +718,45 @@ impl App {
         }
     }
 
+    /// Tasten für ein Eingabefeld der Seite. `false`: nicht dafür bestimmt.
+    fn field_key(&mut self, key: Key<&str>, text: Option<&str>) -> bool {
+        let command = self.modifiers.control_key() || self.modifiers.super_key();
+        let free = self.browser.input.is_none() && self.browser.picker.is_none();
+        if !free || self.modifiers.alt_key() || self.browser.focused().is_none() {
+            return false;
+        }
+        match key {
+            Key::Character("v") if command => {
+                if self.clipboard.is_none() {
+                    self.clipboard = arboard::Clipboard::new().ok();
+                }
+                let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                if let Some(text) = text.map(Zeroizing::new) {
+                    self.browser.edit(Edit::Type(&text));
+                }
+            }
+            _ if command => return false,
+            Key::Named(NamedKey::Escape) => self.browser.edit(Edit::Leave),
+            Key::Named(NamedKey::Enter) => self.browser.edit(Edit::Enter),
+            Key::Named(NamedKey::Backspace) => self.browser.edit(Edit::Backspace),
+            Key::Named(NamedKey::Tab) => {
+                let back = self.modifiers.shift_key();
+                self.browser.edit(Edit::Tab(back));
+            }
+            _ => match text {
+                Some(text) => self.browser.edit(Edit::Type(text)),
+                // Blättern geht weiterhin.
+                None => return false,
+            },
+        }
+        self.after_script();
+        true
+    }
+
     fn key(&mut self, event_loop: &ActiveEventLoop, key: Key, text: Option<&str>) {
+        if self.field_key(key.as_ref(), text) {
+            return;
+        }
         let command = self.modifiers.control_key() || self.modifiers.super_key();
         let (_, height, _) = self.size();
         // Während einer Passwortfrage keine Tab-Befehle.
@@ -760,6 +808,7 @@ impl App {
                 self.browser.input = Some("drucken".into());
             }
             Key::Character("l") if command => {
+                self.browser.blur();
                 self.close_picker();
                 self.browser.input = Some(String::new());
             }
@@ -1037,6 +1086,7 @@ impl ApplicationHandler<Done> for App {
                     self.redraw();
                 } else if y < BAR {
                     self.close_picker();
+                    self.browser.blur();
                     if x < 40.0 {
                         self.step(Step::Back);
                     } else if !self.browser.secret {

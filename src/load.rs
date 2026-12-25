@@ -103,8 +103,16 @@ pub fn download(url: &Url) -> Result<Vec<u8>, String> {
 }
 
 /// `blocker` ist `None`, wenn das Blockieren ausgeschaltet ist.
-pub fn load(url: &Url, blocker: Option<&Blocker>, js: bool) -> Result<Loaded, String> {
-    let (url, bytes) = read(url)?;
+pub fn load(
+    url: &Url,
+    blocker: Option<&Blocker>,
+    js: bool,
+    post: Option<&Post>,
+) -> Result<Loaded, String> {
+    let (url, bytes) = match url.scheme() {
+        "http" | "https" => fetch_page(url, post)?,
+        _ => read(url)?,
+    };
     if bytes.starts_with(b"%PDF-") {
         return Ok(Loaded {
             url,
@@ -298,32 +306,79 @@ pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
     })
 }
 
+/// Die Daten eines abgeschickten Formulars.
+#[derive(Debug, PartialEq)]
+pub struct Post {
+    pub body: String,
+    /// An eine fremde Seite: dann gehen keine Cookies mit.
+    pub cross_site: bool,
+}
+
 /// Ein gemeinsamer Client, damit Verbindungen wiederverwendet werden.
-fn agent() -> &'static ureq::Agent {
+fn new_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        // Fehlerseiten (404 usw.) sollen angezeigt werden.
+        .http_status_as_error(false)
+        // Dem Zertifikatsspeicher des Betriebssystems vertrauen.
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .user_agent(concat!("Soryn/", env!("CARGO_PKG_VERSION"), " Noryx"))
+        .build()
+        .into()
+}
+
+/// Für Seiten: behält Cookies, solange Soryn läuft.
+fn page_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(20)))
-            // Fehlerseiten (404 usw.) sollen angezeigt werden.
-            .http_status_as_error(false)
-            // Dem Zertifikatsspeicher des Betriebssystems vertrauen.
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .user_agent(concat!("Soryn/", env!("CARGO_PKG_VERSION"), " Noryx"))
-            .build()
-            .into()
-    })
+    AGENT.get_or_init(new_agent)
+}
+
+/// Für Stylesheets, Bilder, Skripte und Listen: ohne Cookies, damit Dritte
+/// niemanden wiedererkennen.
+fn file_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(new_agent)
+}
+
+pub fn forget_cookies() {
+    page_agent().cookie_jar_lock().clear();
 }
 
 fn fetch(url: &Url) -> Result<(Url, Vec<u8>), String> {
+    let response = file_agent().get(url.as_str()).call();
+    file_agent().cookie_jar_lock().clear();
+    answer(url, response)
+}
+
+/// Eine Seite öffnen oder ein Formular senden.
+fn fetch_page(url: &Url, post: Option<&Post>) -> Result<(Url, Vec<u8>), String> {
+    let response = match post {
+        None => page_agent().get(url.as_str()).call(),
+        Some(post) => {
+            let agent = if post.cross_site {
+                new_agent()
+            } else {
+                page_agent().clone()
+            };
+            agent
+                .post(url.as_str())
+                .header("content-type", "application/x-www-form-urlencoded")
+                .send(post.body.as_str())
+        }
+    };
+    answer(url, response)
+}
+
+fn answer(
+    url: &Url,
+    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<(Url, Vec<u8>), String> {
     use ureq::ResponseExt;
-    let mut response = agent()
-        .get(url.as_str())
-        .call()
-        .map_err(|e| e.to_string())?;
+    let mut response = response.map_err(|e| e.to_string())?;
     let final_url = Url::parse(&response.get_uri().to_string()).unwrap_or_else(|_| url.clone());
     let bytes = read_limited(response.body_mut().as_reader())?;
     Ok((final_url, bytes))

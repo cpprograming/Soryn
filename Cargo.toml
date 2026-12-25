@@ -28,7 +28,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 noryx = { path = "../noryx" }
 png = "0.17"
 softbuffer = "0.4"
-ureq = { version = "3", default-features = false, features = ["gzip", "rustls", "platform-verifier"] }
+ureq = { version = "3", default-features = false, features = ["cookies", "gzip", "rustls", "platform-verifier"] }
 url = "2"
 winit = "0.30"
 tao = { version = "0.38", optional = true }

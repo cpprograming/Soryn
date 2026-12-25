@@ -50,6 +50,7 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
         &load::parse_input(address)?,
         Some(&blocker),
         true,
+        None,
     )?);
     if all {
         browser.layout_all(WIDTH as f32);

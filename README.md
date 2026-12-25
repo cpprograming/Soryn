@@ -77,14 +77,27 @@ Soryn-Ordner, **unverschlüsselt**, höchstens 8 MB). `vergessen` löscht es,
 ## JavaScript
 
 Erste Fassung mit QuickJS. Geht: Inhalt ändern, Klicks, Timer, `alert`, Wechsel
-zu anderen Seiten. Geht **noch nicht**: Daten nachladen (`fetch`), Formulare und
-Eingabefelder, Cookies, Module, neue Bilder per Skript, vieles aus dem
+zu anderen Seiten. Geht **noch nicht**: Daten nachladen (`fetch`), Module, neue Bilder per Skript, vieles aus dem
 Web-Standard. Viele große Webseiten funktionieren deshalb noch nicht.
 
 `js aus` schaltet es ab, `js an` wieder ein. Grenzen je Aufruf: 2 Sekunden und
 64 MB. **Skripte laufen noch nicht in einem abgeschotteten Prozess.** Vor einer
 Seite mit Skripten sperrt Soryn deshalb den Passwort-Tresor; für sensible
 Anmeldungen ist Soryn trotzdem noch nicht geeignet.
+
+## Eingabefelder und Anmelden
+
+Feld anklicken (oder `Leertaste`, Nummer, `Enter`) und tippen. `Tab` springt ins
+nächste Feld, `Enter` sendet, `Esc` verlässt es. Häkchen und Auswahllisten
+schalten beim Anklicken weiter. Cookies gelten, bis Soryn geschlossen wird;
+`vergessen` löscht sie sofort. Ein Passwort wird nie in einer Adresse und nie
+von einer verschlüsselten an eine unverschlüsselte Seite gesendet.
+
+Achtung: Der Verlauf speichert auch den Text von Seiten hinter einer Anmeldung
+unverschlüsselt auf deinem Rechner. `merken aus` schaltet das ab.
+
+Noch nicht: Dateien hochladen, Text in einem Feld markieren oder den
+Schreibzeiger verschieben.
 
 ## Tabs
 

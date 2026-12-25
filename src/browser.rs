@@ -2,11 +2,12 @@
 
 use crate::finder::Suggestion;
 use crate::help;
-use crate::load::{self, Loaded};
+use crate::load::{self, Loaded, Post};
 use crate::pdf::PdfView;
 use crate::tabs::{self, Tabs};
 use crate::trail::Step;
 use noryx::dom::NodeId;
+use noryx::forms::Control;
 use noryx::js::{Effects, Script};
 use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
@@ -26,13 +27,29 @@ pub struct Hit {
     pub url: Option<Url>,
 }
 
+/// Eine Taste in einem Eingabefeld.
+pub enum Edit<'a> {
+    Type(&'a str),
+    Backspace,
+    Enter,
+    /// Zum nächsten Feld, mit `true` zum vorigen.
+    Tab(bool),
+    Leave,
+}
+
+/// Wohin als Nächstes, samt Formulardaten.
+pub type Goto = (Url, Option<Post>);
+
+/// Länger wird ein Feld nicht.
+const MAX_FIELD: usize = 100_000;
+
 pub struct Browser {
     /// JavaScript der offenen Seite; verschwindet mit ihr.
     script: Option<Script>,
     /// Seit wann die Seite da ist.
     shown: std::time::Instant,
     /// Von der Seite gewünschtes Ziel.
-    navigate: Option<Url>,
+    navigate: Option<Goto>,
     pub fonts: Fonts,
     pub url: Url,
     page: Page,
@@ -133,12 +150,18 @@ impl Browser {
             let again = |target: &Url| {
                 *target == self.url && self.shown.elapsed() < std::time::Duration::from_secs(3)
             };
-            self.navigate = self.resolve(&to).filter(|target| !again(target));
+            self.navigate = self
+                .resolve(&to)
+                .filter(|target| !again(target))
+                .map(|url| (url, None));
+        }
+        if let Some(form) = effects.submit {
+            self.submit_form(form, None, false);
         }
     }
 
     /// Wohin die Seite selbst wechseln will.
-    pub fn take_navigation(&mut self) -> Option<Url> {
+    pub fn take_navigation(&mut self) -> Option<Goto> {
         self.navigate.take()
     }
 
@@ -154,13 +177,35 @@ impl Browser {
         }
     }
 
-    /// Ein Klick: erst darf die Seite reagieren, dann folgt das Ziel.
+    /// Ein Klick: erst darf die Seite reagieren, dann wirkt das Element.
     pub fn activate(&mut self, hit: Hit) -> Option<Url> {
+        if hit.node != self.page.dom.focused {
+            self.blur();
+        }
+        let control = hit.node.and_then(|n| self.page.dom.control(n));
         let mut follow = true;
         if let (Some(script), Some(node)) = (&mut self.script, hit.node) {
             let (wanted, effects) = script.click(&mut self.page, node);
             follow = wanted;
             self.apply(effects);
+        }
+        if let (true, Some(node), Some(kind)) = (follow, hit.node, control) {
+            match kind {
+                Control::Text | Control::Password | Control::Area => self.focus(node),
+                Control::Checkbox | Control::Radio | Control::Select => {
+                    if self.page.dom.toggle(node) {
+                        self.list = None;
+                        self.fire(node, "input", "");
+                        self.fire(node, "change", "");
+                    }
+                }
+                Control::Submit => {
+                    if let Some(form) = self.page.dom.form_of(node) {
+                        self.submit_form(form, Some(node), true);
+                    }
+                }
+                Control::Button => {}
+            }
         }
         let url = hit.url.filter(|_| follow)?;
         // Ein Sprung innerhalb der Seite darf sie nicht neu laden.
@@ -168,6 +213,161 @@ impl Browser {
             && url.fragment().is_some()
             && url.as_str().split('#').next() == self.url.as_str().split('#').next();
         (!same_page).then_some(url)
+    }
+
+    /// Meldet der Seite ein Ereignis. `false`: sie will das Übliche nicht.
+    fn fire(&mut self, node: NodeId, kind: &str, key: &str) -> bool {
+        let Some(script) = &mut self.script else {
+            return true;
+        };
+        let (follow, effects) = script.event(&mut self.page, node, kind, key);
+        self.apply(effects);
+        follow
+    }
+
+    /// Das Feld, in das gerade getippt wird.
+    pub fn focused(&self) -> Option<NodeId> {
+        let id = self.page.dom.focused?;
+        self.page.dom.attached(id).then_some(id)
+    }
+
+    fn focus(&mut self, node: NodeId) {
+        self.page.dom.focused = Some(node);
+        self.list = None;
+        self.message = Some("Ins Feld tippen · Enter sendet · Esc verlässt es".into());
+    }
+
+    pub fn blur(&mut self) {
+        if let Some(node) = self.page.dom.focused.take() {
+            self.list = None;
+            self.message = None;
+            self.fire(node, "change", "");
+        }
+    }
+
+    pub fn edit(&mut self, edit: Edit) {
+        let Some(node) = self.focused() else {
+            return;
+        };
+        let area = self.page.dom.control(node) == Some(Control::Area);
+        match edit {
+            Edit::Leave => self.blur(),
+            Edit::Tab(back) => {
+                let fields: Vec<NodeId> = self
+                    .page
+                    .dom
+                    .controls()
+                    .into_iter()
+                    .filter(|&c| self.page.dom.control(c).is_some_and(Control::typed))
+                    .collect();
+                let at = fields.iter().position(|&f| f == node).unwrap_or(0);
+                let step = if back { fields.len() - 1 } else { 1 };
+                if let Some(&next) = fields.get((at + step) % fields.len().max(1)) {
+                    self.blur();
+                    self.focus(next);
+                }
+            }
+            Edit::Type(text) => {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !text.is_empty() && self.fire(node, "keydown", &text) {
+                    self.change_value(node, |value| {
+                        if value.len() + text.len() <= MAX_FIELD {
+                            value.push_str(&text);
+                        }
+                    });
+                }
+            }
+            Edit::Backspace => {
+                if self.fire(node, "keydown", "Backspace") {
+                    self.change_value(node, |value| {
+                        value.pop();
+                    });
+                }
+            }
+            Edit::Enter => {
+                if !self.fire(node, "keydown", "Enter") {
+                    return;
+                }
+                if area {
+                    self.change_value(node, |value| value.push('\n'));
+                    return;
+                }
+                self.fire(node, "change", "");
+                let Some(form) = self.page.dom.form_of(node) else {
+                    return;
+                };
+                // Wie ein Druck auf den ersten Absende-Knopf.
+                let button = self
+                    .page
+                    .dom
+                    .descendants(form)
+                    .into_iter()
+                    .find(|&i| self.page.dom.control(i) == Some(Control::Submit));
+                self.submit_form(form, button, true);
+            }
+        }
+    }
+
+    fn change_value(&mut self, node: NodeId, change: impl FnOnce(&mut String)) {
+        let mut value = self.page.dom.value(node);
+        change(&mut value);
+        self.page.dom.set_attr(node, "value", Some(&value));
+        self.list = None;
+        self.message = None;
+        self.fire(node, "input", "");
+    }
+
+    /// Baut aus einem Formular das nächste Ziel.
+    fn submit_form(&mut self, form: NodeId, button: Option<NodeId>, ask: bool) {
+        if ask && !self.fire(form, "submit", "") {
+            return;
+        }
+        let dom = &self.page.dom;
+        let Some(element) = dom.get(form).and_then(|_| dom.element(form)) else {
+            return;
+        };
+        let posts = element
+            .attr("method")
+            .is_some_and(|m| m.eq_ignore_ascii_case("post"));
+        let action = element.attr("action").unwrap_or("");
+        let target = if action.is_empty() {
+            Some(self.url.clone())
+        } else {
+            self.resolve(action)
+        };
+        let Some(mut target) = target else {
+            return;
+        };
+        let secret = dom
+            .descendants(form)
+            .into_iter()
+            .any(|i| dom.control(i) == Some(Control::Password) && !dom.value(i).is_empty());
+        if secret && !posts {
+            // Sonst stünde das Passwort in Adresse, Verlauf und Tab-Liste.
+            self.message = Some("Nicht gesendet: Passwort stünde in der Adresse.".into());
+            return;
+        }
+        if self.url.scheme() == "https" && target.scheme() != "https" {
+            self.message = Some("Nicht gesendet: das Ziel ist unverschlüsselt.".into());
+            return;
+        }
+        let data = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(dom.form_data(form, button))
+            .finish();
+        let post = if posts {
+            Some(Post {
+                body: data,
+                cross_site: !same_site(&target, &self.url),
+            })
+        } else {
+            target.set_query(Some(&data));
+            None
+        };
+        // Keine Seite darf sich in einer Schleife selbst absenden.
+        let again = !ask && target == self.url && self.shown.elapsed().as_secs() < 3;
+        if !again {
+            self.navigate = Some((target, post));
+        }
     }
 
     /// Zeigt eine eigene Übersicht, ohne sie in die Spur aufzunehmen.
@@ -351,9 +551,9 @@ impl Browser {
         } else {
             self.resolve(href)
         };
-        let scripted = self.script.is_some();
-        (url.is_some() || scripted).then(|| Hit {
-            node: scripted.then_some(node),
+        let wanted = self.script.is_some() || self.page.dom.control(node).is_some();
+        (url.is_some() || wanted).then(|| Hit {
+            node: wanted.then_some(node),
             url,
         })
     }
@@ -683,6 +883,22 @@ impl Browser {
     }
 }
 
+/// Gehören zwei Adressen zusammen? Absichtlich streng: ohne die Liste aller
+/// öffentlichen Endungen zählt nur derselbe Name oder eine Unterdomain davon.
+fn same_site(a: &Url, b: &Url) -> bool {
+    let name = |u: &Url| {
+        let host = u.host_str().unwrap_or("");
+        host.strip_prefix("www.").unwrap_or(host).to_string()
+    };
+    let (a, b) = (name(a), name(b));
+    let under = |child: &str, parent: &str| {
+        child
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.ends_with('.'))
+    };
+    a == b || under(&a, &b) || under(&b, &a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,7 +932,7 @@ mod tests {
              setTimeout(() => { location.href = '/von-selbst'; }, 0);",
         );
         assert_eq!(
-            browser.take_navigation().unwrap().as_str(),
+            browser.take_navigation().unwrap().0.as_str(),
             "https://a.test/von-selbst"
         );
         let mut number = |n: &str| {
@@ -730,5 +946,93 @@ mod tests {
         assert_eq!(number("3").0.as_deref(), Some("/weiter"));
         browser.show_internal("<p>Passwörter</p>");
         assert!(browser.script.is_none() && browser.script_deadline().is_none());
+    }
+
+    fn form(html: &str, script: &str) -> Browser {
+        let mut browser = open(html, script);
+        let first = browser.page.dom.controls()[0];
+        browser.activate(Hit {
+            node: Some(first),
+            url: None,
+        });
+        browser
+    }
+
+    #[test]
+    fn only_related_hosts_get_cookies() {
+        let same = |a: &str, b: &str| same_site(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(same("https://www.a.test/", "https://login.a.test/"));
+        assert!(!same("https://boese.github.io/", "https://bank.github.io/"));
+        assert!(!same("https://boese.co.uk/", "https://bank.co.uk/"));
+        assert!(!same("https://xa.test/", "https://a.test/"));
+    }
+
+    #[test]
+    fn typing_and_sending_forms() {
+        let mut browser = form(
+            "<form action=/suche><input name=q><input type=hidden name=s value=1></form>",
+            "",
+        );
+        browser.edit(Edit::Type("äpfel & birnenx"));
+        browser.edit(Edit::Backspace);
+        browser.edit(Edit::Enter);
+        let (url, post) = browser.take_navigation().unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://a.test/suche?q=%C3%A4pfel+%26+birnen&s=1"
+        );
+        assert!(post.is_none());
+
+        let login = "<form method=post><input name=u><input type=password name=p></form>";
+        let mut browser = form(login, "");
+        browser.edit(Edit::Type("du"));
+        browser.edit(Edit::Tab(false));
+        browser.edit(Edit::Type("geheim"));
+        browser.edit(Edit::Enter);
+        let (url, post) = browser.take_navigation().unwrap();
+        assert_eq!(url.as_str(), "https://a.test/seite");
+        let post = post.unwrap();
+        assert_eq!(
+            (post.body.as_str(), post.cross_site),
+            ("u=du&p=geheim", false)
+        );
+
+        for (html, why) in [
+            (
+                "<form><input type=password name=p></form>",
+                "in der Adresse",
+            ),
+            (
+                "<form method=post action=http://a.test/><input type=password name=p></form>",
+                "unverschlüsselt",
+            ),
+        ] {
+            let mut browser = form(html, "");
+            browser.edit(Edit::Type("x"));
+            browser.edit(Edit::Enter);
+            assert!(browser.take_navigation().is_none());
+            assert!(browser.message.as_deref().unwrap().contains(why));
+        }
+        let mut browser = form(
+            "<form method=post action=https://fremd.test/><input name=a></form>",
+            "",
+        );
+        browser.edit(Edit::Enter);
+        assert!(browser.take_navigation().unwrap().1.unwrap().cross_site);
+    }
+
+    #[test]
+    fn scripts_see_typing_and_may_stop_the_sending() {
+        let mut browser = form(
+            "<form id=f><input id=i name=q></form><p id=o></p>",
+            "const i = document.getElementById('i');
+             i.addEventListener('input', () => document.getElementById('o').textContent = 'du tippst ' + i.value);
+             document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); alert(i.value); });",
+        );
+        browser.edit(Edit::Type("hallo"));
+        assert!(browser.page_text(100).contains("du tippst hallo"));
+        browser.edit(Edit::Enter);
+        assert!(browser.take_navigation().is_none());
+        assert_eq!(browser.message.as_deref(), Some("Seite meldet: hallo"));
     }
 }

@@ -153,8 +153,8 @@ die Seite weiterläuft. Werbenetzwerken wird nie eine Anzeige vorgetäuscht.
 **Erste Fassung gebaut** (QuickJS): Dokumentbaum, Ereignisse, Timer. Gemessen
 mit `bench/js.html` unter Linux: Rechenschleife 132 ms (Chromium 159: 30–39 ms),
 2000 Listeneinträge 5 ms (Chromium 2–6 ms). Seite mit Skript: rund 1,5 MB mehr
-Speicher. Offen, in dieser Reihenfolge: Eingabefelder und Formulare, `fetch`
-und Cookies, eigener abgeschotteter Prozess, weitere Schnittstellen.
+Speicher. Eingabefelder, Formulare (GET und POST) und
+Sitzungs-Cookies gebaut. Offen, in dieser Reihenfolge: `fetch`, eigener abgeschotteter Prozess, weitere Schnittstellen.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
 Nach Bedarf und gemessenem Nutzen.
