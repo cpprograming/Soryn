@@ -155,7 +155,8 @@ mit `bench/js.html` unter Linux: Rechenschleife 132 ms (Chromium 159: 30–39 ms
 2000 Listeneinträge 5 ms (Chromium 2–6 ms). Seite mit Skript: rund 1,5 MB mehr
 Speicher. Eingabefelder, Formulare (GET und POST) und
 Sitzungs-Cookies gebaut. `fetch` und `XMLHttpRequest` mit Herkunftsregeln
-gebaut. Offen, in dieser Reihenfolge: eigener abgeschotteter Prozess, weitere Schnittstellen.
+gebaut. Skripte laufen inzwischen in einem eigenen Prozess (unter Linux abgesperrt).
+Offen: Abschottung unter Windows und macOS, weitere Schnittstellen.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
 Grid: erste Fassung gebaut (Spalten, benannte Bereiche, `grid-column`;
