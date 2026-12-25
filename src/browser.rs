@@ -7,9 +7,10 @@ use crate::load::{self, Loaded, Post};
 use crate::pdf::PdfView;
 use crate::tabs::{self, Tabs};
 use crate::trail::Step;
+use crate::worker::Remote;
 use noryx::dom::NodeId;
 use noryx::forms::Control;
-use noryx::js::{Effects, Request, Response, Script};
+use noryx::js::{Effects, Request, Response};
 use noryx::layout::Image;
 use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
@@ -48,7 +49,7 @@ const MAX_FIELD: usize = 100_000;
 
 pub struct Browser {
     /// JavaScript der offenen Seite; verschwindet mit ihr.
-    script: Option<Script>,
+    script: Option<Remote>,
     /// Zählt die Seiten, damit alte Antworten keine neue erreichen.
     page_number: u64,
     /// Was die Seite nachladen möchte.
@@ -149,7 +150,7 @@ impl Browser {
 
     /// Startet die Skripte der gezeigten Seite.
     pub fn run_scripts(&mut self, scripts: &[String]) {
-        match Script::new(self.url.as_str()) {
+        match Remote::new(self.url.as_str()) {
             Ok(mut script) => {
                 let effects = script.run(&mut self.page, scripts);
                 self.script = Some(script);

@@ -120,6 +120,14 @@ es erlaubt. Die Seiten selbst werden nie gespeichert, und jede besuchte Seite
 hat ihr eigenes Fach. Befehle: `speicher aus`, `speicher an`,
 `speicher leeren`; `vergessen` leert ihn mit.
 
+## Abgeschottete Skripte
+
+JavaScript läuft in einem eigenen Prozess (rund 11 MB). Er bekommt nur eine
+Kopie der Seite; Passwort-Tresor und Cookies sind nicht in seinem Speicher,
+und der Browser prüft alles, was er zurückschickt. Unter **Linux** kann er
+außerdem weder Dateien öffnen noch ins Netz oder Programme starten (seccomp).
+Unter Windows und macOS gibt es bisher nur die Trennung der Prozesse.
+
 ## Tabs
 
 | Taste | Wirkung |

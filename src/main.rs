@@ -15,10 +15,12 @@ mod load;
 mod output;
 mod passwords;
 mod pdf;
+mod sandbox;
 mod tabs;
 mod trail;
 mod vault;
 mod window;
+mod worker;
 mod youtube;
 
 use std::process::ExitCode;
@@ -27,6 +29,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => window::run("about:start"),
+        // Nur für den Browser selbst: Skripte laufen als eigener Prozess.
+        ["--skript-prozess"] => worker::run_process(),
+        ["--skript-probe"] => {
+            println!("{}", sandbox::probe());
+            Ok(())
+        }
         ["--screenshot", file, address] => screenshot(file, address, false),
         ["--screenshot-ganz", file, address] => screenshot(file, address, true),
         ["--filter-aktualisieren"] => filter::update(),
