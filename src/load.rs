@@ -315,7 +315,7 @@ pub struct Post {
 }
 
 /// Ein gemeinsamer Client, damit Verbindungen wiederverwendet werden.
-fn new_agent() -> ureq::Agent {
+pub(crate) fn new_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         // Fehlerseiten (404 usw.) sollen angezeigt werden.
@@ -332,7 +332,7 @@ fn new_agent() -> ureq::Agent {
 }
 
 /// Für Seiten: behält Cookies, solange Soryn läuft.
-fn page_agent() -> &'static ureq::Agent {
+pub(crate) fn page_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(new_agent)
 }

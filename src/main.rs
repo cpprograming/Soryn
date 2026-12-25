@@ -3,6 +3,7 @@
 mod bookmarks;
 mod browser;
 mod csv;
+mod fetch;
 mod files;
 mod filter;
 mod finder;
@@ -52,6 +53,18 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
         true,
         None,
     )?);
+    // Ohne Fenster wird nachgeladen, bis die Seite nichts mehr will.
+    for _ in 0..20 {
+        let requests = browser.take_requests();
+        if requests.is_empty() {
+            break;
+        }
+        for request in requests {
+            let id = request.id;
+            let answer = fetch::request(&browser.url, request, Some(&blocker));
+            browser.respond(browser.page_number(), id, answer);
+        }
+    }
     if all {
         browser.layout_all(WIDTH as f32);
     }

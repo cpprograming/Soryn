@@ -2,6 +2,7 @@
 
 use crate::bookmarks;
 use crate::browser::{Browser, Edit, BAR, TAB_BUTTONS};
+use crate::fetch;
 use crate::filter::{self, Blocker};
 use crate::finder::{self, Target};
 use crate::history::{self, Visit};
@@ -13,6 +14,7 @@ use crate::tabs::Tabs;
 use crate::trail::{Step, Trail};
 use crate::vault::Cost;
 use crate::youtube;
+use noryx::js::{Request, Response};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -25,6 +27,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Icon, Window, WindowId};
 use zeroize::{Zeroize, Zeroizing};
+
+/// Was aus dem Hintergrund zurückkommt.
+enum Message {
+    Loaded(Box<Done>),
+    /// Antwort auf eine Anfrage der Seite mit dieser Nummer.
+    Answer(u64, u32, Result<Response, String>),
+}
+
+/// So viele Anfragen einer Seite laufen höchstens gleichzeitig.
+const PARALLEL: usize = 6;
 
 struct Done {
     request: u64,
@@ -42,7 +54,7 @@ struct Screen {
 struct App {
     browser: Browser,
     screen: Option<Screen>,
-    proxy: EventLoopProxy<Done>,
+    proxy: EventLoopProxy<Message>,
     /// Wird im Hintergrund eingelesen, damit das Fenster sofort erscheint.
     blocker: Arc<OnceLock<Blocker>>,
     start: String,
@@ -56,6 +68,9 @@ struct App {
     notice: Option<String>,
     /// Nur während einer Suche im Speicher.
     visits: Option<Vec<Visit>>,
+    /// Anfragen der Seite, die noch warten, und wie viele gerade laufen.
+    queue: std::collections::VecDeque<(u64, Request)>,
+    running: usize,
     /// Formulardaten für das nächste Laden.
     post: Option<Post>,
     /// `js aus` schaltet JavaScript ab.
@@ -74,7 +89,7 @@ struct App {
 }
 
 pub fn run(start: &str) -> Result<(), String> {
-    let event_loop = EventLoop::<Done>::with_user_event()
+    let event_loop = EventLoop::<Message>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
     // Nur arbeiten, wenn etwas passiert: keine CPU-Last im Leerlauf.
@@ -92,6 +107,8 @@ pub fn run(start: &str) -> Result<(), String> {
         visits: None,
         holding: false,
         post: None,
+        queue: Default::default(),
+        running: 0,
         js: filter::data_directory().is_none_or(|d| !d.join("js.aus").exists()),
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
@@ -436,12 +453,12 @@ impl App {
             let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
             let result = load::load(&url, blocker, js, post.as_ref());
             // Schlägt nur fehl, wenn das Fenster schon zu ist.
-            let _ = proxy.send_event(Done {
+            let _ = proxy.send_event(Message::Loaded(Box::new(Done {
                 request,
                 url,
                 visit,
                 result,
-            });
+            })));
         });
         self.redraw();
     }
@@ -491,6 +508,10 @@ impl App {
 
     /// Nach Skripten: Titel nachziehen und gewünschte Wechsel ausführen.
     fn after_script(&mut self) {
+        let number = self.browser.page_number();
+        let requests = self.browser.take_requests();
+        self.queue.extend(requests.into_iter().map(|r| (number, r)));
+        self.send_requests();
         if let Some(screen) = &self.screen {
             screen.window.set_title(&self.browser.title());
         }
@@ -499,6 +520,25 @@ impl App {
             self.navigate(url);
         }
         self.redraw();
+    }
+
+    fn send_requests(&mut self) {
+        let current = self.browser.page_number();
+        self.queue.retain(|(number, _)| *number == current);
+        while self.running < PARALLEL {
+            let Some((number, request)) = self.queue.pop_front() else {
+                break;
+            };
+            self.running += 1;
+            let (page, proxy) = (self.browser.url.clone(), self.proxy.clone());
+            let blocker = self.browser.blocking.then(|| self.blocker.clone());
+            std::thread::spawn(move || {
+                let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
+                let id = request.id;
+                let answer = fetch::request(&page, request, blocker);
+                let _ = proxy.send_event(Message::Answer(number, id, answer));
+            });
+        }
     }
 
     fn step(&mut self, step: Step) {
@@ -885,7 +925,7 @@ fn icon() -> Option<Icon> {
     Icon::from_rgba(image.into_rgba8().into_raw(), width, height).ok()
 }
 
-impl ApplicationHandler<Done> for App {
+impl ApplicationHandler<Message> for App {
     /// Zwischenablage leeren und Tresor sperren, wenn es Zeit ist.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
@@ -965,7 +1005,16 @@ impl ApplicationHandler<Done> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, done: Done) {
+    fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
+        let done = match message {
+            Message::Loaded(done) => *done,
+            Message::Answer(number, id, answer) => {
+                self.running = self.running.saturating_sub(1);
+                self.browser.respond(number, id, answer);
+                self.after_script();
+                return;
+            }
+        };
         if done.request != self.request {
             return;
         }

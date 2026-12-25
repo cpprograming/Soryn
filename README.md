@@ -77,7 +77,11 @@ Soryn-Ordner, **unverschlüsselt**, höchstens 8 MB). `vergessen` löscht es,
 ## JavaScript
 
 Erste Fassung mit QuickJS. Geht: Inhalt ändern, Klicks, Timer, `alert`, Wechsel
-zu anderen Seiten. Geht **noch nicht**: Daten nachladen (`fetch`), Module, neue Bilder per Skript, vieles aus dem
+zu anderen Seiten, Daten nachladen (`fetch`, `XMLHttpRequest`, nur Text und JSON,
+höchstens 4 MB). Eigene Daten holt eine Seite frei; von fremden Seiten nur, wenn
+diese es erlauben (CORS), und ohne Cookies. Ins Heimnetz darf eine Seite aus dem
+Netz nicht (geprüft wird die Adresse, nicht wohin ein Name aufgelöst wird).
+Geht **noch nicht**: Module, `document.cookie`, WebSockets, neue Bilder per Skript, vieles aus dem
 Web-Standard. Viele große Webseiten funktionieren deshalb noch nicht.
 
 `js aus` schaltet es ab, `js an` wieder ein. Grenzen je Aufruf: 2 Sekunden und

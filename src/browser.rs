@@ -8,7 +8,7 @@ use crate::tabs::{self, Tabs};
 use crate::trail::Step;
 use noryx::dom::NodeId;
 use noryx::forms::Control;
-use noryx::js::{Effects, Script};
+use noryx::js::{Effects, Request, Response, Script};
 use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
 use url::Url;
@@ -46,6 +46,10 @@ const MAX_FIELD: usize = 100_000;
 pub struct Browser {
     /// JavaScript der offenen Seite; verschwindet mit ihr.
     script: Option<Script>,
+    /// Zählt die Seiten, damit alte Antworten keine neue erreichen.
+    page_number: u64,
+    /// Was die Seite nachladen möchte.
+    requests: Vec<Request>,
     /// Seit wann die Seite da ist.
     shown: std::time::Instant,
     /// Von der Seite gewünschtes Ziel.
@@ -84,6 +88,8 @@ impl Browser {
         Browser {
             script: None,
             navigate: None,
+            page_number: 0,
+            requests: Vec::new(),
             shown: std::time::Instant::now(),
             fonts: Fonts::new(),
             url: Url::parse("about:start").expect("feste Adresse"),
@@ -108,8 +114,7 @@ impl Browser {
     }
 
     pub fn show(&mut self, loaded: Loaded) {
-        self.script = None;
-        self.navigate = None;
+        self.drop_scripts();
         self.shown = std::time::Instant::now();
         self.url = loaded.url;
         self.page = loaded.page;
@@ -138,7 +143,34 @@ impl Browser {
         }
     }
 
+    /// Die Seite ist weg und mit ihr Skripte und offene Anfragen.
+    fn drop_scripts(&mut self) {
+        self.script = None;
+        self.navigate = None;
+        self.requests.clear();
+        self.page_number += 1;
+    }
+
+    pub fn page_number(&self) -> u64 {
+        self.page_number
+    }
+
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
+    pub fn respond(&mut self, page_number: u64, id: u32, answer: Result<Response, String>) {
+        if page_number != self.page_number {
+            return;
+        }
+        if let Some(script) = &mut self.script {
+            let effects = script.respond(&mut self.page, id, answer);
+            self.apply(effects);
+        }
+    }
+
     fn apply(&mut self, effects: Effects) {
+        self.requests.extend(effects.requests);
         if effects.changed {
             self.list = None;
         }
@@ -374,7 +406,7 @@ impl Browser {
     pub fn show_internal(&mut self, html: &str) {
         self.remember_scroll();
         // Skripte dürfen eigene Seiten nie sehen.
-        self.script = None;
+        self.drop_scripts();
         self.page = Page::parse(html);
         self.internal = true;
         self.pdf = None;
@@ -438,8 +470,7 @@ impl Browser {
     /// Verwirft die Seite, solange eine andere lädt.
     pub fn clear(&mut self, url: Url) {
         self.url = url;
-        self.script = None;
-        self.navigate = None;
+        self.drop_scripts();
         self.page = Page::parse("");
         self.pdf = None;
         self.list = None;

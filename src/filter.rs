@@ -39,6 +39,7 @@ pub enum Kind {
     Stylesheet,
     Image,
     Script,
+    Request,
 }
 
 struct Rule {
@@ -50,6 +51,7 @@ struct Rule {
     stylesheet: bool,
     image: bool,
     script: bool,
+    request: bool,
     /// Nur wenige Regeln brauchen das, deshalb ausgelagert.
     domains: Option<Box<Domains>>,
 }
@@ -242,10 +244,12 @@ fn add_rule(index: &mut Index, line: &str) {
         stylesheet: true,
         image: true,
         script: true,
+        request: true,
         domains: None,
     };
     let (mut wanted_css, mut wanted_image, mut typed) = (false, false, false);
     let mut wanted_script = false;
+    let mut wanted_request = false;
     for option in options.split(',').filter(|o| !o.is_empty()) {
         match option {
             "third-party" | "3p" => rule.third_party = Some(true),
@@ -253,9 +257,11 @@ fn add_rule(index: &mut Index, line: &str) {
             "image" => (wanted_image, typed) = (true, true),
             "stylesheet" | "css" => (wanted_css, typed) = (true, true),
             "script" => (wanted_script, typed) = (true, true),
+            "xmlhttprequest" => (wanted_request, typed) = (true, true),
             // Diese Arten lädt Soryn noch nicht.
-            "xmlhttprequest" | "subdocument" | "ping" | "media" | "font" | "object"
-            | "websocket" | "other" => typed = true,
+            "subdocument" | "ping" | "media" | "font" | "object" | "websocket" | "other" => {
+                typed = true
+            }
             _ => match option.strip_prefix("domain=") {
                 Some(list) => {
                     let domains = rule.domains.get_or_insert_default();
@@ -272,7 +278,8 @@ fn add_rule(index: &mut Index, line: &str) {
     }
     if typed {
         (rule.stylesheet, rule.image, rule.script) = (wanted_css, wanted_image, wanted_script);
-        if !wanted_css && !wanted_image && !wanted_script {
+        rule.request = wanted_request;
+        if !wanted_css && !wanted_image && !wanted_script && !wanted_request {
             return;
         }
     }
@@ -372,6 +379,7 @@ impl Rule {
             Kind::Stylesheet => self.stylesheet,
             Kind::Image => self.image,
             Kind::Script => self.script,
+            Kind::Request => self.request,
         };
         let third = site(request.host) != site(request.page_host);
         let on =
