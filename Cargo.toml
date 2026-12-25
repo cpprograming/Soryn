@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2021"
 description = "Schlanker Webbrowser auf Basis der Noryx-Engine"
 publish = false
+default-run = "soryn"
+
+# Das YouTube-Fenster ist ein eigenes Programm, siehe src/bin.
+[[bin]]
+name = "soryn-video"
+path = "src/bin/soryn-video.rs"
+required-features = ["video"]
 
 [features]
 default = ["video"]

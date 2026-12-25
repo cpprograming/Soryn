@@ -6,7 +6,7 @@ use crate::load::{self, Loaded};
 use crate::passwords::Passwords;
 use crate::trail::Step;
 use crate::vault::Cost;
-use crate::video;
+use crate::youtube;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -109,10 +109,15 @@ impl App {
     /// Höchstens ein Videofenster, damit der Speicher begrenzt bleibt.
     fn open_video(&mut self, url: &Url) {
         self.close_video();
+        // Das Videoprogramm liegt neben dem Browser.
+        let name = format!("soryn-video{}", std::env::consts::EXE_SUFFIX);
         let child = std::env::current_exe().and_then(|program| {
-            std::process::Command::new(program)
-                .args(["--video", url.as_str()])
-                .spawn()
+            let mut command = std::process::Command::new(program.with_file_name(name));
+            command.arg(url.as_str());
+            if let Some(folder) = filter::data_directory() {
+                command.env("SORYN_VIDEO_DATA", folder.join("youtube"));
+            }
+            command.spawn()
         });
         self.browser.message = Some(match child {
             Ok(child) => {
@@ -134,7 +139,7 @@ impl App {
 
     fn navigate(&mut self, url: Url) {
         self.browser.input = None;
-        if video::is_youtube(&url) && cfg!(feature = "video") {
+        if youtube::is_youtube(&url) {
             self.open_video(&url);
             return;
         }

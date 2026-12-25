@@ -11,6 +11,7 @@ Rust installieren (<https://rustup.rs>) und beide Repositories
     git clone https://github.com/cpprograming/noryx.git
     git clone https://github.com/cpprograming/Soryn.git
     cd Soryn
+    cargo build --release      # baut auch das YouTube-Fenster
     cargo run --release
 
 Unter Linux braucht es eine laufende X11- oder Wayland-Sitzung und unter X11
@@ -57,6 +58,10 @@ lehnt Anmeldungen in eingebetteten Browsern manchmal ab.
 Unter Linux braucht der Bau `libwebkit2gtk-4.1-dev`, unter Windows ist
 WebView2 nötig (bei Windows 11 dabei). Ohne Videofenster bauen:
 `cargo build --release --no-default-features`.
+
+**Schlafmodus:** Ist das Videofenster eine Minute minimiert und läuft nichts,
+wird die Web-Ansicht entfernt. Beim Zurückholen lädt sie an derselben Stelle
+neu (Kommentar-Position und Eingaben gehen dabei verloren).
 
 ## PDF
 

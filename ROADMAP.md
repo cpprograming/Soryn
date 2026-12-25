@@ -121,9 +121,21 @@ PDFs direkt in Soryn lesen, Seite für Seite berechnet, mit geringem Speicher.
 Drucken, verschlüsselte Dateien.
 
 ### 4d. YouTube
-**Gebaut:** eigener Prozess mit der Web-Ansicht des Systems (nicht Noryx),
-YouTubes Player samt Werbung. Speicher nur, solange das Fenster offen ist.
-Offen: mit echtem YouTube auf allen drei Plattformen testen und messen.
+**Gebaut:** eigenes Programm `soryn-video` mit der Web-Ansicht des Systems
+(nicht Noryx), YouTubes Player samt Werbung. Pausiert und minimiert schläft es:
+in der Cloud-Testumgebung mit einer Ersatzseite 441 MB → 44 MB.
+
+**Offen (später):** mit echtem YouTube auf allen drei Plattformen testen und
+messen; Sparmodus der Web-Ansicht; Anmeldung prüfen.
+
+## Reihenfolge ab jetzt
+1. Import und Export von Lesezeichen und Passwörtern.
+2. Sehr viele Tabs: nur der sichtbare belegt viel Speicher, schlafende merken
+   sich Adresse, Titel und Scrollposition; übersichtliche Liste mit Suche,
+   kinderleicht zu bedienen.
+3. JavaScript, danach ehrlicher Vergleich mit Chrome.
+4. Viel später: Chrome-Erweiterungen (ohne Chrome), erst einfache, dann die
+   beliebtesten. Alle werden nicht laufen.
 
 ### 5. Sicherheit
 Webinhalte in einem eingeschränkten Prozess, Fuzzing der Parser, Grenzen für
