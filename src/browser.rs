@@ -253,7 +253,7 @@ impl Browser {
             Some(input) => format!("{input}|"),
             None if self.message.is_some() => self.message.clone().unwrap_or_default(),
             None if self.loading => "Lädt …".into(),
-            None if self.internal => "Passwörter".into(),
+            None if self.internal => self.page.title().unwrap_or_default(),
             None => self.url.to_string(),
         };
         // Beim Tippen das Ende zeigen, falls die Adresse zu lang ist.

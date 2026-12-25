@@ -1,6 +1,9 @@
 //! Soryn: ein schlanker Webbrowser auf Basis der Noryx-Engine.
 
+mod bookmarks;
 mod browser;
+mod csv;
+mod files;
 mod filter;
 mod load;
 mod passwords;

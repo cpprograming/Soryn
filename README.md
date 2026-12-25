@@ -63,6 +63,16 @@ WebView2 nötig (bei Windows 11 dabei). Ohne Videofenster bauen:
 wird die Web-Ansicht entfernt. Beim Zurückholen lädt sie an derselben Stelle
 neu (Kommentar-Position und Eingaben gehen dabei verloren).
 
+## Lesezeichen und Umzug von anderen Browsern
+
+`Strg+D` merkt die offene Seite, `lz` zeigt alle. `lz import DATEI` und
+`lz export DATEI` benutzen das HTML-Format von Chrome, Brave, Edge und Firefox.
+
+`pw import DATEI` liest deren Passwort-CSV (Notizen werden nicht übernommen),
+`pw export DATEI` schreibt eine solche Datei. **CSV-Dateien sind
+unverschlüsselt** – nach dem Gebrauch löschen. `pw speichern DATEI` macht
+dagegen eine verschlüsselte Kopie.
+
 ## PDF
 
 PDF-Dateien öffnen sich wie Webseiten (Datei oder Adresse). `+`/`-` vergrößert,

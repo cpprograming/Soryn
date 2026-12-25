@@ -1,5 +1,6 @@
 //! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
 
+use crate::bookmarks;
 use crate::browser::{Browser, BAR};
 use crate::filter::{self, Blocker};
 use crate::load::{self, Loaded};
@@ -163,6 +164,11 @@ impl App {
             self.password_input(&input);
             return;
         }
+        if bookmarks::wants(&input) {
+            self.browser.input = None;
+            self.bookmark(&input);
+            return;
+        }
         let (width, height, _) = self.size();
         match self.browser.submit(width.floor(), height) {
             Some(Ok(url)) => self.navigate(url),
@@ -174,6 +180,24 @@ impl App {
         }
     }
 
+    fn bookmark(&mut self, command: &str) {
+        let Some(folder) = filter::data_directory() else {
+            self.browser.message = Some("Kein Ordner zum Speichern gefunden.".into());
+            return;
+        };
+        let title = self.browser.trail.current_title().unwrap_or_default();
+        match bookmarks::command(&folder, command, (self.browser.url.as_str(), title)) {
+            Ok(reply) => {
+                if let Some(html) = &reply.page {
+                    self.browser.show_internal(html);
+                }
+                self.browser.message = reply.message;
+            }
+            Err(message) => self.browser.message = Some(message),
+        }
+        self.redraw();
+    }
+
     fn password_input(&mut self, input: &str) {
         let Some(passwords) = &mut self.passwords else {
             return;
@@ -183,6 +207,7 @@ impl App {
                 if let Some(html) = &outcome.page {
                     self.browser.show_internal(html);
                 }
+                self.browser.message = outcome.message;
                 if outcome.close && self.browser.internal {
                     self.reload();
                 }
@@ -326,6 +351,7 @@ impl App {
                 self.browser.blocking = !self.browser.blocking;
                 self.reload();
             }
+            Key::Character("d") if command && !self.browser.secret => self.bookmark("lz +"),
             Key::Character("q") if command => event_loop.exit(),
             Key::Named(NamedKey::F5) => self.reload(),
             _ if self.browser.input.is_some() => match key.as_ref() {

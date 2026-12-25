@@ -2,6 +2,8 @@
 //!
 //! Befehle kommen nur aus dem Feld, nie aus einer Webseite oder Adresse.
 
+use crate::csv;
+use crate::files::{self, escape};
 use crate::vault::{self, Cost, Entry, Vault};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,12 +17,20 @@ enum Ask {
     Command,
     Create {
         key_file: bool,
+        then: String,
     },
     CreateAgain {
         first: Zeroizing<String>,
         key_file: bool,
+        then: String,
     },
-    Unlock,
+    /// Nach dem Entsperren wird der Befehl ausgeführt.
+    Unlock {
+        then: String,
+    },
+    ConfirmExport {
+        target: PathBuf,
+    },
     EntryPassword {
         site: String,
         user: String,
@@ -40,6 +50,8 @@ pub struct Outcome {
     pub copy: Option<Zeroizing<String>>,
     /// Die angezeigte Übersicht schließen.
     pub close: bool,
+    /// Kurze Meldung im Feld.
+    pub message: Option<String>,
 }
 
 pub struct Passwords {
@@ -69,7 +81,10 @@ impl Passwords {
             Ask::Command => return None,
             Ask::Create { .. } => "Neues Master-Passwort (mindestens 10 Zeichen)",
             Ask::CreateAgain { .. } | Ask::ChangeAgain { .. } => "Passwort wiederholen",
-            Ask::Unlock => "Master-Passwort",
+            Ask::Unlock { .. } => "Master-Passwort",
+            Ask::ConfirmExport { .. } => {
+                "Datei wird UNVERSCHLÜSSELT. Zum Bestätigen: Master-Passwort"
+            }
             Ask::EntryPassword { .. } => "Passwort für den Eintrag (leer = erzeugen)",
             Ask::Change => "Neues Master-Passwort",
         })
@@ -103,16 +118,24 @@ impl Passwords {
         self.used = Instant::now();
         match std::mem::replace(&mut self.ask, Ask::Command) {
             Ask::Command => self.command(input),
-            Ask::Create { key_file } => {
+            Ask::Create { key_file, then } => {
                 if input.chars().count() < 10 {
-                    self.ask = Ask::Create { key_file };
+                    self.ask = Ask::Create { key_file, then };
                     return Err("Das Passwort ist zu kurz.".into());
                 }
                 let first = Zeroizing::new(input.to_string());
-                self.ask = Ask::CreateAgain { first, key_file };
+                self.ask = Ask::CreateAgain {
+                    first,
+                    key_file,
+                    then,
+                };
                 Ok(Outcome::default())
             }
-            Ask::CreateAgain { first, key_file } => {
+            Ask::CreateAgain {
+                first,
+                key_file,
+                then,
+            } => {
                 if *first != input {
                     return Err("Die Passwörter sind verschieden. Nochmal: pw".into());
                 }
@@ -121,15 +144,20 @@ impl Passwords {
                     .transpose()?;
                 let key = key.as_deref().map(Vec::as_slice);
                 self.vault = Some(Vault::create(&self.path, input, key, self.cost)?);
-                Ok(self.overview(None))
+                self.command(&then)
             }
-            Ask::Unlock => {
-                let key = Vault::needs_key_file(&self.path)
-                    .then(|| vault::key_file(&self.key_path, false))
-                    .transpose()?;
-                let key = key.as_deref().map(Vec::as_slice);
-                self.vault = Some(Vault::open(&self.path, input, key)?);
-                Ok(self.overview(None))
+            Ask::Unlock { then } => {
+                self.vault = Some(self.open_with(input)?);
+                self.command(&then)
+            }
+            Ask::ConfirmExport { target } => {
+                // Wer am entsperrten Rechner sitzt, soll nicht alles mitnehmen.
+                self.open_with(input)?;
+                let vault = self.vault.as_ref().ok_or("Der Tresor ist gesperrt.")?;
+                files::write_new(&target, csv::write(&vault.entries).as_bytes())?;
+                let mut outcome = self.overview(None);
+                outcome.message = Some("Gespeichert, unverschlüsselt. Danach löschen!".into());
+                Ok(outcome)
             }
             Ask::EntryPassword { site, user } => {
                 let password = if input.is_empty() {
@@ -172,7 +200,44 @@ impl Passwords {
         }
     }
 
+    fn open_with(&self, password: &str) -> Result<Vault, String> {
+        let key = Vault::needs_key_file(&self.path)
+            .then(|| vault::key_file(&self.key_path, false))
+            .transpose()?;
+        Vault::open(&self.path, password, key.as_deref().map(Vec::as_slice))
+    }
+
+    /// Übernimmt die Einträge einer CSV-Datei, ohne Doppelte.
+    fn import(&mut self, source: &Path) -> Result<Outcome, String> {
+        let text = Zeroizing::new(files::read_text(source)?);
+        let found = csv::parse(&text)?;
+        let vault = self.vault.as_mut().ok_or("Der Tresor ist gesperrt.")?;
+        let before = vault.entries.len();
+        let mut known = 0;
+        for entry in found {
+            let same = vault.entries.iter().any(|e| {
+                e.site == entry.site && e.user == entry.user && e.password == entry.password
+            });
+            if same {
+                known += 1;
+            } else {
+                vault.entries.push(entry);
+            }
+        }
+        let new = vault.entries.len() - before;
+        if let Err(e) = vault.save() {
+            vault.entries.truncate(before);
+            return Err(e);
+        }
+        let mut outcome = self.overview(None);
+        outcome.message = Some(format!(
+            "{new} übernommen, {known} schon da. Jetzt die CSV-Datei löschen!"
+        ));
+        Ok(outcome)
+    }
+
     fn command(&mut self, input: &str) -> Result<Outcome, String> {
+        let whole = input.trim().to_string();
         let input = input.trim().strip_prefix("pw").unwrap_or("").trim();
         let (verb, rest) = input.split_once(' ').unwrap_or((input, ""));
         let rest = rest.trim();
@@ -185,10 +250,11 @@ impl Passwords {
         }
         if self.vault.is_none() {
             self.ask = if self.path.exists() {
-                Ask::Unlock
+                Ask::Unlock { then: whole }
             } else {
                 Ask::Create {
                     key_file: verb == "mit-schlüsseldatei",
+                    then: whole,
                 }
             };
             return Ok(Outcome::default());
@@ -202,7 +268,16 @@ impl Passwords {
                 .ok_or("Diese Nummer gibt es nicht.")
         };
         match verb {
-            "" => Ok(self.overview(None)),
+            "import" if !rest.is_empty() => self.import(&files::user_path(rest)),
+            "export" if !rest.is_empty() => {
+                let target = files::user_path(rest);
+                if target.exists() {
+                    return Err("Dort liegt schon eine Datei.".into());
+                }
+                self.ask = Ask::ConfirmExport { target };
+                Ok(Outcome::default())
+            }
+            "" | "mit-schlüsseldatei" => Ok(self.overview(None)),
             "neu" => {
                 let (site, user) = rest.split_once(' ').ok_or("So: pw neu seite benutzer")?;
                 self.ask = Ask::EntryPassword {
@@ -236,7 +311,7 @@ impl Passwords {
                 Ok(Outcome::default())
             }
             "speichern" if !rest.is_empty() => {
-                vault.export(Path::new(rest))?;
+                vault.export(&files::user_path(rest))?;
                 Ok(self.overview(None))
             }
             _ => Err("Unbekannter Befehl.".into()),
@@ -271,7 +346,9 @@ impl Passwords {
              <li><code>pw kopieren 1</code> (Zwischenablage, nach 30 s geleert)</li>\
              <li><code>pw zeigen 1</code> · <code>pw löschen 1</code></li>\
              <li><code>pw ändern</code> (Master-Passwort)</li>\
-             <li><code>pw speichern /pfad/kopie.vault</code></li>\
+             <li><code>pw speichern /pfad/kopie.vault</code> (verschlüsselt)</li>\
+             <li><code>pw import /pfad/passwörter.csv</code> (aus Chrome, Brave, Edge, Firefox)</li>\
+             <li><code>pw export /pfad/passwörter.csv</code> (UNVERSCHLÜSSELT)</li>\
              <li><code>pw sperren</code> (sonst nach 5 Minuten)</li></ul>",
         );
         Outcome {
@@ -281,13 +358,25 @@ impl Passwords {
     }
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_command_runs_after_creating_the_vault() {
+        let dir = std::env::temp_dir().join(format!("soryn-neu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("a.csv");
+        std::fs::write(&source, "url,username,password\nhttps://x.test/,du,abc\n").unwrap();
+        let mut pw = Passwords::new(&dir.join("tresor"), vault::TEST_COST);
+        pw.submit(&format!("pw import {}", source.display()))
+            .unwrap();
+        pw.submit("ein langes passwort").unwrap();
+        let outcome = pw.submit("ein langes passwort").unwrap();
+        assert!(outcome.page.unwrap().contains("x.test"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn whole_flow_through_the_field() {
@@ -304,7 +393,7 @@ mod tests {
 
         pw.submit("pw neu <b>.de ich").unwrap();
         let page = pw.submit("sehr geheim").unwrap().page.unwrap();
-        assert!(page.contains("&lt;b>.de") && !page.contains("sehr geheim"));
+        assert!(page.contains("&lt;b&gt;.de") && !page.contains("sehr geheim"));
         assert!(pw
             .submit("pw zeigen 1")
             .unwrap()
@@ -316,6 +405,30 @@ mod tests {
             "sehr geheim"
         );
         assert!(pw.submit("pw kopieren 2").is_err());
+
+        // Import und unverschlüsselter Export.
+        let source = dir.join("chrome.csv");
+        std::fs::write(
+            &source,
+            "name,url,username,password\nx,https://x.test/,du,abc\n",
+        )
+        .unwrap();
+        let import = format!("pw import {}", source.display());
+        let message = pw.submit(&import).unwrap().message.unwrap();
+        assert!(message.starts_with("1 übernommen, 0"), "{message}");
+        let message = pw.submit(&import).unwrap().message.unwrap();
+        assert!(message.starts_with("0 übernommen, 1"), "{message}");
+        let target = dir.join("raus.csv");
+        let export = format!("pw export {}", target.display());
+        pw.submit(&export).unwrap();
+        assert!(pw.secret());
+        assert!(pw.submit("falsch").is_err());
+        assert!(!target.exists());
+        pw.submit(&export).unwrap();
+        pw.submit("ein langes passwort").unwrap();
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("\"abc\""));
 
         pw.submit("pw sperren").unwrap();
         pw.submit("pw").unwrap();

@@ -78,6 +78,10 @@ impl Trail {
         }
     }
 
+    pub fn current_title(&self) -> Option<&str> {
+        self.stations.get(self.current)?.title.as_deref()
+    }
+
     fn target(&self, step: Step) -> Option<usize> {
         let here = self.stations.get(self.current)?;
         match step {
