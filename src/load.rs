@@ -1,5 +1,6 @@
 //! Adressen auflösen und Seiten laden.
 
+use crate::cache;
 use crate::filter::{Blocker, Kind};
 use noryx::dom::{ScriptSource, StyleSource};
 use noryx::{Image, Page};
@@ -101,7 +102,7 @@ pub fn may_follow(from: &Url, to: &Url) -> bool {
 
 /// Lädt eine einzelne Datei, etwa eine Filterliste.
 pub fn download(url: &Url) -> Result<Vec<u8>, String> {
-    let (_, bytes) = read(url)?;
+    let (_, bytes) = read(url, "")?;
     Ok(bytes)
 }
 
@@ -114,7 +115,7 @@ pub fn load(
 ) -> Result<Loaded, String> {
     let (url, bytes) = match url.scheme() {
         "http" | "https" => fetch_page(url, post)?,
-        _ => read(url)?,
+        _ => read(url, "")?,
     };
     if bytes.starts_with(b"%PDF-") {
         return Ok(Loaded {
@@ -212,7 +213,8 @@ pub fn load(
 }
 
 /// Liest eine Adresse und liefert auch die Adresse nach Weiterleitungen.
-fn read(url: &Url) -> Result<(Url, Vec<u8>), String> {
+/// `site` ist das Fach im Zwischenspeicher: der Name der besuchten Seite.
+fn read(url: &Url, site: &str) -> Result<(Url, Vec<u8>), String> {
     Ok(match url.scheme() {
         "about" => (url.clone(), START_PAGE.as_bytes().to_vec()),
         "file" => {
@@ -220,7 +222,7 @@ fn read(url: &Url) -> Result<(Url, Vec<u8>), String> {
             let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             (url.clone(), read_limited(file)?)
         }
-        "http" | "https" => fetch(url)?,
+        "http" | "https" => fetch(url, site)?,
         other => return Err(format!("Schema '{other}' wird nicht unterstützt")),
     })
 }
@@ -247,7 +249,7 @@ fn fetch_all<T: Send>(
                         .join(name)
                         .ok()
                         .filter(|target| may_follow(base, target) && allowed(target))
-                        .and_then(|target| read(&target).ok())
+                        .and_then(|target| read(&target, base.host_str().unwrap_or("")).ok())
                         .and_then(|(_, bytes)| convert(bytes));
                     if let (Some(value), Ok(mut results)) = (value, results.lock()) {
                         results.insert(name.clone(), value);
@@ -314,7 +316,7 @@ pub fn image(page: &Url, src: &str, blocker: Option<&Blocker>) -> Option<Image> 
     if !may_follow(page, &target) || blocker.is_some_and(|b| b.blocks(page, &target, Kind::Image)) {
         return None;
     }
-    let (_, bytes) = read(&target).ok()?;
+    let (_, bytes) = read(&target, page.host_str().unwrap_or("")).ok()?;
     decode_image(&bytes, &AtomicUsize::new(MAX_PIXELS))
 }
 
@@ -435,10 +437,52 @@ pub fn forget_cookies() {
     page_agent().cookie_jar_lock().clear();
 }
 
-fn fetch(url: &Url) -> Result<(Url, Vec<u8>), String> {
-    let response = file_agent().get(url.as_str()).call();
+/// Eine Datei einer Seite holen, ohne Cookies, möglichst aus dem
+/// Zwischenspeicher.
+fn fetch(url: &Url, site: &str) -> Result<(Url, Vec<u8>), String> {
+    let data = crate::filter::data_directory().filter(|d| cache::enabled(d));
+    let kept = data
+        .as_deref()
+        .and_then(|d| cache::get(d, site, url.as_str()));
+    if let Some(entry) = kept.as_ref().filter(|e| e.fresh()) {
+        return Ok((url.clone(), entry.body.clone()));
+    }
+    let mut request = file_agent().get(url.as_str());
+    if let Some(entry) = &kept {
+        if !entry.rules.etag.is_empty() {
+            request = request.header("if-none-match", entry.rules.etag.as_str());
+        }
+        if !entry.rules.modified.is_empty() {
+            request = request.header("if-modified-since", entry.rules.modified.as_str());
+        }
+    }
+    let response = request.call();
     file_agent().cookie_jar_lock().clear();
-    answer(url, response)
+    let (status, rules) = match &response {
+        Ok(r) => (
+            r.status().as_u16(),
+            cache::Rules::from(|name| r.headers().get(name)?.to_str().ok()),
+        ),
+        Err(_) => (0, None),
+    };
+    // Unverändert: die Kopie gilt weiter, mit neuer Frist.
+    if let (304, Some(entry), Some(data)) = (status, &kept, &data) {
+        if let Some(mut rules) = rules {
+            if rules.etag.is_empty() {
+                rules.etag.clone_from(&entry.rules.etag);
+            }
+            if rules.modified.is_empty() {
+                rules.modified.clone_from(&entry.rules.modified);
+            }
+            cache::put(data, site, url.as_str(), &rules, &entry.body);
+        }
+        return Ok((url.clone(), entry.body.clone()));
+    }
+    let (end, body) = answer(url, response)?;
+    if let (200, Some(rules), Some(data)) = (status, rules, &data) {
+        cache::put(data, site, url.as_str(), &rules, &body);
+    }
+    Ok((end, body))
 }
 
 /// Eine Seite öffnen oder ein Formular senden.

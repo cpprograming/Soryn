@@ -2,6 +2,7 @@
 
 mod bookmarks;
 mod browser;
+mod cache;
 mod csv;
 mod fetch;
 mod files;

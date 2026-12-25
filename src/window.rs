@@ -2,6 +2,7 @@
 
 use crate::bookmarks;
 use crate::browser::{Browser, Edit, BAR, TAB_BUTTONS};
+use crate::cache;
 use crate::fetch;
 use crate::filter::{self, Blocker};
 use crate::finder::{self, Target};
@@ -264,9 +265,23 @@ impl App {
                         .show_internal(&later::overview(&later::load(folder)));
                 }
             }
+            "speicher aus" | "speicher an" | "speicher leeren" => {
+                let result = folder
+                    .ok_or("Kein Ordner gefunden.".to_string())
+                    .and_then(|f| match command {
+                        "speicher leeren" => cache::clear(&f),
+                        _ => cache::set_enabled(&f, command == "speicher an"),
+                    });
+                self.browser.message = Some(match (result, command) {
+                    (Ok(()), "speicher leeren") => "Zwischenspeicher geleert.".into(),
+                    (Ok(()), "speicher an") => "Zwischenspeicher ist an.".into(),
+                    (Ok(()), _) => "Zwischenspeicher ist aus und geleert.".into(),
+                    (Err(e), _) => e,
+                });
+            }
             "vergessen" => {
                 self.browser.message =
-                    Some("Löscht Gelesenes und „Später“. Zum Bestätigen: vergessen ja".into());
+                    Some("Löscht Gelesenes, „Später“ und den Zwischenspeicher. Zum Bestätigen: vergessen ja".into());
             }
             "vergessen ja" | "merken aus" | "merken an" => {
                 let result = folder
@@ -274,7 +289,9 @@ impl App {
                     .and_then(|f| match command {
                         "vergessen ja" => {
                             load::forget_cookies();
-                            history::forget(&f).and_then(|()| later::clear(&f))
+                            history::forget(&f)
+                                .and_then(|()| later::clear(&f))
+                                .and_then(|()| cache::clear(&f))
                         }
                         _ => history::remember(&f, command == "merken an"),
                     });

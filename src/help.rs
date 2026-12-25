@@ -25,5 +25,6 @@ pub const LINES: &[(&str, &str)] = &[
     ("später", "weggeräumte Tabs"),
     ("js aus / an", "JavaScript abschalten, einschalten"),
     ("vergessen", "Gelesenes löschen"),
+    ("speicher aus / leeren", "Zwischenspeicher"),
     ("merken aus / an", "Gelesenes nicht mehr speichern"),
 ];

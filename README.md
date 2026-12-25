@@ -112,6 +112,14 @@ Bilder werden erst geholt, wenn man in ihre Nähe blättert, und wieder
 verworfen, wenn sie weit weg sind. Der Text erscheint sofort. Beim
 Zurückblättern lädt Soryn sie erneut (noch kein Zwischenspeicher).
 
+## Zwischenspeicher
+
+Stylesheets, Skripte und Bilder liegen nach dem ersten Besuch auf der
+Festplatte (höchstens 100 MB, Ordner `zwischenspeicher`), soweit der Server
+es erlaubt. Die Seiten selbst werden nie gespeichert, und jede besuchte Seite
+hat ihr eigenes Fach. Befehle: `speicher aus`, `speicher an`,
+`speicher leeren`; `vergessen` leert ihn mit.
+
 ## Tabs
 
 | Taste | Wirkung |
