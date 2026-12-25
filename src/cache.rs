@@ -75,9 +75,13 @@ impl Rules {
             return None;
         }
         // Antworten, die von anderen Angaben abhängen, sind nicht wiederholbar.
+        // `Origin` schicken wir bei diesen Abrufen nie, das ist also immer gleich.
         let varies = header("vary").is_some_and(|v| {
-            v.split(',')
-                .any(|f| !f.trim().eq_ignore_ascii_case("accept-encoding"))
+            v.split(',').map(str::trim).any(|f| {
+                !f.is_empty()
+                    && !f.eq_ignore_ascii_case("accept-encoding")
+                    && !f.eq_ignore_ascii_case("origin")
+            })
         });
         if varies {
             return None;
@@ -255,6 +259,9 @@ mod tests {
             rules(&[("cache-control", "max-age=60"), ("vary", "User-Agent")]),
             None
         );
+        for harmless in ["", "Accept-Encoding, Origin"] {
+            assert!(rules(&[("cache-control", "max-age=60"), ("vary", harmless)]).is_some());
+        }
         let check = rules(&[("cache-control", "no-cache"), ("etag", "\"x\"")]).unwrap();
         assert_eq!((check.expires, check.etag.as_str()), (0, "\"x\""));
     }
