@@ -18,8 +18,11 @@ const MAX_SCRIPTS: usize = 64;
 const MAX_SCRIPT_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SHEETS: usize = 32;
 const MAX_IMAGES: usize = 100;
+/// So viele Bytes Bilddaten je Seite; danach wird nichts Weiteres geholt.
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PIXELS: usize = 16_000_000;
-const MAX_IMAGE_WIDTH: u32 = 1600;
+/// Breiter wird kein Bild behalten; so passen rund 40 Fotos ins Kontingent.
+const MAX_IMAGE_WIDTH: u32 = 800;
 
 pub const LOGO: &[u8] = include_bytes!("../assets/logo.png");
 
@@ -165,12 +168,20 @@ pub fn load(
     );
     // Zusammen höchstens so viele Bildpunkte, je 4 Byte.
     let pixels = AtomicUsize::new(MAX_PIXELS);
+    let loaded_bytes = AtomicUsize::new(0);
+    let room = || {
+        loaded_bytes.load(Ordering::Relaxed) < MAX_IMAGE_BYTES
+            && pixels.load(Ordering::Relaxed) > MAX_PIXELS / 50
+    };
     let mut images = fetch_all(
         &url,
         dom.image_sources(),
         MAX_IMAGES,
-        |target| allowed(target, Kind::Image),
-        |bytes| decode_image(&bytes, &pixels).map(Arc::new),
+        |target| room() && allowed(target, Kind::Image),
+        |bytes| {
+            loaded_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+            decode_image(&bytes, &pixels).map(Arc::new)
+        },
     );
 
     let mut scripts = Vec::new();
@@ -275,15 +286,59 @@ fn fetch_all<T: Send>(
     results.into_inner().unwrap_or_default()
 }
 
-pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
+/// Große JPEG-Bilder gleich verkleinert entpacken: ein Foto mit 6500 Punkten
+/// Breite bräuchte sonst fast 100 MB, nur um danach verkleinert zu werden.
+fn small_jpeg(bytes: &[u8]) -> Option<image::DynamicImage> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.set_max_decoding_buffer_size(32 * 1024 * 1024);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let width = u32::from(info.width);
+    // Auch der Zwischenspeicher mancher JPEG-Arten wächst mit der Bildgröße.
+    if width <= MAX_IMAGE_WIDTH || width * u32::from(info.height) > 40_000_000 {
+        return None;
+    }
+    let wanted = u32::from(info.height) * MAX_IMAGE_WIDTH / width;
+    let (width, height) = decoder
+        .scale(MAX_IMAGE_WIDTH as u16, wanted.try_into().ok()?)
         .ok()?;
-    // Schutz vor winzigen Dateien, die riesig entpacken.
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoded = reader.decode().ok()?;
+    let pixels = decoder.decode().ok()?;
+    let (width, height) = (u32::from(width), u32::from(height));
+    match decoder.info()?.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => {
+            image::RgbImage::from_raw(width, height, pixels).map(Into::into)
+        }
+        jpeg_decoder::PixelFormat::L8 => {
+            image::GrayImage::from_raw(width, height, pixels).map(Into::into)
+        }
+        _ => None,
+    }
+}
+
+pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
+    // Immer nur eines auf einmal: sonst wächst die Spitze mit jedem Kern.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // Ist nichts mehr frei, lohnt das Entpacken nicht.
+    if budget.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let mut decoded = match small_jpeg(bytes) {
+        Some(image) => image,
+        None => {
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()?;
+            // Schutz vor winzigen Dateien, die riesig entpacken.
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            reader.limits(limits);
+            reader.decode().ok()?
+        }
+    };
     if decoded.width() > MAX_IMAGE_WIDTH {
         decoded = decoded.thumbnail(MAX_IMAGE_WIDTH, u32::MAX);
     }
@@ -432,5 +487,18 @@ mod tests {
         let file = Url::parse("file:///etc/passwd").unwrap();
         assert!(!may_follow(&web, &file));
         assert!(may_follow(&file, &file));
+    }
+
+    #[test]
+    fn huge_photos_are_scaled_while_decoding() {
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(6500, 3656)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let image = decode_image(&jpeg, &AtomicUsize::new(MAX_PIXELS)).unwrap();
+        assert_eq!(image.width, MAX_IMAGE_WIDTH);
     }
 }
