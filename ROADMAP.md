@@ -158,4 +158,8 @@ Sitzungs-Cookies gebaut. `fetch` und `XMLHttpRequest` mit Herkunftsregeln
 gebaut. Offen, in dieser Reihenfolge: eigener abgeschotteter Prozess, weitere Schnittstellen.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
+Grid: erste Fassung gebaut (Spalten, benannte Bereiche, `grid-column`;
+Elemente über mehrere Zeilen sind vereinfacht). Test mit echten Seiten:
+Wikipedia, Hacker News und die DuckDuckGo-Ergebnisse sind lesbar; heise ist
+lesbar, aber ohne Bilder und weitgehend ohne Spalten.
 Nach Bedarf und gemessenem Nutzen.
