@@ -103,6 +103,12 @@ unverschlüsselt auf deinem Rechner. `merken aus` schaltet das ab.
 Noch nicht: Dateien hochladen, Text in einem Feld markieren oder den
 Schreibzeiger verschieben.
 
+## Bilder
+
+Bilder werden erst geholt, wenn man in ihre Nähe blättert, und wieder
+verworfen, wenn sie weit weg sind. Der Text erscheint sofort. Beim
+Zurückblättern lädt Soryn sie erneut (noch kein Zwischenspeicher).
+
 ## Tabs
 
 | Taste | Wirkung |

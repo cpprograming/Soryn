@@ -65,6 +65,7 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
             browser.respond(browser.page_number(), id, answer);
         }
     }
+    browser.load_images_now(WIDTH as f32, HEIGHT as f32, Some(&blocker));
     if all {
         browser.layout_all(WIDTH as f32);
     }

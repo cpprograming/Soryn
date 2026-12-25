@@ -15,6 +15,7 @@ use crate::trail::{Step, Trail};
 use crate::vault::Cost;
 use crate::youtube;
 use noryx::js::{Request, Response};
+use noryx::layout::Image;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -33,10 +34,13 @@ enum Message {
     Loaded(Box<Done>),
     /// Antwort auf eine Anfrage der Seite mit dieser Nummer.
     Answer(u64, u32, Result<Response, String>),
+    Image(u64, String, Option<Image>),
 }
 
 /// So viele Anfragen einer Seite laufen höchstens gleichzeitig.
 const PARALLEL: usize = 6;
+/// Bilder gleichzeitig; mehr würde nur die Speicherspitze heben.
+const PARALLEL_IMAGES: usize = 4;
 
 struct Done {
     request: u64,
@@ -71,6 +75,7 @@ struct App {
     /// Anfragen der Seite, die noch warten, und wie viele gerade laufen.
     queue: std::collections::VecDeque<(u64, Request)>,
     running: usize,
+    images_running: usize,
     /// Formulardaten für das nächste Laden.
     post: Option<Post>,
     /// `js aus` schaltet JavaScript ab.
@@ -109,6 +114,7 @@ pub fn run(start: &str) -> Result<(), String> {
         post: None,
         queue: Default::default(),
         running: 0,
+        images_running: 0,
         js: filter::data_directory().is_none_or(|d| !d.join("js.aus").exists()),
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
@@ -414,6 +420,13 @@ impl App {
     /// `foto`, `foto ganz`, `drucken` und `drucken DATEI.pdf`.
     fn output_command(&mut self, command: &str) {
         let (width, height, _) = self.size();
+        // Für die ganze Seite und den Druck fehlen noch die Bilder weiter unten.
+        if command != "foto" {
+            let blocker = self.browser.blocking.then(|| self.blocker.clone());
+            let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
+            self.browser
+                .load_images_now(width, output::MAX_HEIGHT, blocker);
+        }
         let result = match command {
             "foto" | "foto ganz" => output::screenshot(
                 &mut self.browser,
@@ -520,6 +533,25 @@ impl App {
             self.navigate(url);
         }
         self.redraw();
+    }
+
+    /// Holt die Bilder, die gerade zu sehen sind.
+    fn fetch_images(&mut self, width: f32, height: f32) {
+        let free = PARALLEL_IMAGES.saturating_sub(self.images_running);
+        if free == 0 || self.browser.loading {
+            return;
+        }
+        let number = self.browser.page_number();
+        for src in self.browser.wanted_images(width, height, free) {
+            self.images_running += 1;
+            let (page, proxy) = (self.browser.url.clone(), self.proxy.clone());
+            let blocker = self.browser.blocking.then(|| self.blocker.clone());
+            std::thread::spawn(move || {
+                let blocker = blocker.as_deref().map(|b| b.get_or_init(Blocker::load));
+                let image = load::image(&page, &src, blocker);
+                let _ = proxy.send_event(Message::Image(number, src, image));
+            });
+        }
     }
 
     fn send_requests(&mut self) {
@@ -1008,6 +1040,12 @@ impl ApplicationHandler<Message> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, message: Message) {
         let done = match message {
             Message::Loaded(done) => *done,
+            Message::Image(number, src, image) => {
+                self.images_running = self.images_running.saturating_sub(1);
+                self.browser.image_arrived(number, src, image);
+                self.redraw();
+                return;
+            }
             Message::Answer(number, id, answer) => {
                 self.running = self.running.saturating_sub(1);
                 self.browser.respond(number, id, answer);
@@ -1064,6 +1102,9 @@ impl ApplicationHandler<Message> for App {
                     self.error = Some(error.to_string());
                     event_loop.exit();
                 }
+                // Erst zeigen, dann die sichtbaren Bilder holen.
+                let (width, height, _) = self.size();
+                self.fetch_images(width.floor(), height);
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => {

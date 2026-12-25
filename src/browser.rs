@@ -1,5 +1,6 @@
 //! Zustand und Darstellung des Browsers, unabhängig vom Fenstersystem.
 
+use crate::filter::Blocker;
 use crate::finder::Suggestion;
 use crate::help;
 use crate::load::{self, Loaded, Post};
@@ -9,8 +10,10 @@ use crate::trail::Step;
 use noryx::dom::NodeId;
 use noryx::forms::Control;
 use noryx::js::{Effects, Request, Response, Script};
+use noryx::layout::Image;
 use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
+use std::sync::Arc;
 use url::Url;
 
 /// Höhe der Adresszeile in logischen Pixeln.
@@ -50,6 +53,11 @@ pub struct Browser {
     page_number: u64,
     /// Was die Seite nachladen möchte.
     requests: Vec<Request>,
+    /// Bilder, die unterwegs sind oder nicht zu bekommen waren.
+    pending_images: std::collections::HashSet<String>,
+    broken_images: std::collections::HashSet<String>,
+    /// Nachgeladene Bilder; nur sie dürfen wieder verworfen werden.
+    fetched_images: std::collections::HashSet<String>,
     /// Seit wann die Seite da ist.
     shown: std::time::Instant,
     /// Von der Seite gewünschtes Ziel.
@@ -88,6 +96,9 @@ impl Browser {
         Browser {
             script: None,
             navigate: None,
+            pending_images: Default::default(),
+            broken_images: Default::default(),
+            fetched_images: Default::default(),
             page_number: 0,
             requests: Vec::new(),
             shown: std::time::Instant::now(),
@@ -148,6 +159,9 @@ impl Browser {
         self.script = None;
         self.navigate = None;
         self.requests.clear();
+        self.pending_images.clear();
+        self.broken_images.clear();
+        self.fetched_images.clear();
         self.page_number += 1;
     }
 
@@ -166,6 +180,97 @@ impl Browser {
         if let Some(script) = &mut self.script {
             let effects = script.respond(&mut self.page, id, answer);
             self.apply(effects);
+        }
+    }
+
+    /// Welche Bilder jetzt geholt werden sollen (höchstens `most`). Was weit
+    /// aus dem Blick ist, wird dabei aus dem Speicher geworfen.
+    pub fn wanted_images(&mut self, width: f32, height: f32, most: usize) -> Vec<String> {
+        if self.pdf.is_some() || self.internal {
+            return Vec::new();
+        }
+        let top = self.scroll;
+        self.layout(width, top + 3.0 * height);
+        let (_, list) = self.list.as_ref().expect("gerade berechnet");
+        // Geholt wird ab einer halben Fensterhöhe davor bis eine danach,
+        // behalten etwas weiter, damit kurzes Zurückblättern nichts neu lädt.
+        let near = |slot: &noryx::layout::Slot, before: f32, after: f32| {
+            slot.rect.y + slot.rect.h >= top - before * height
+                && slot.rect.y <= top + after * height
+        };
+        let keep: std::collections::HashSet<&str> = list
+            .images
+            .iter()
+            .filter(|s| near(s, 2.0, 3.0))
+            .map(|s| &*s.src)
+            .collect();
+        let gone: Vec<String> = self
+            .fetched_images
+            .iter()
+            .filter(|src| !keep.contains(src.as_str()))
+            .cloned()
+            .collect();
+        let used: usize = self
+            .page
+            .images
+            .iter()
+            .filter(|(src, _)| !gone.contains(src))
+            .map(|(_, image)| image.pixels.len())
+            .sum();
+        let mut wanted = Vec::new();
+        for slot in list.images.iter().filter(|s| near(s, 0.5, 2.0)) {
+            let src = &*slot.src;
+            if wanted.len() >= most || used >= load::MAX_PIXELS {
+                break;
+            }
+            if !self.page.images.contains_key(src)
+                && !self.broken_images.contains(src)
+                && self.pending_images.insert(src.to_string())
+            {
+                wanted.push(src.to_string());
+            }
+        }
+        if !gone.is_empty() {
+            for src in &gone {
+                self.page.images.remove(src);
+                self.fetched_images.remove(src);
+            }
+            // Die Zeichenliste hält die Bilder sonst fest.
+            self.list = None;
+        }
+        wanted
+    }
+
+    pub fn image_arrived(&mut self, page_number: u64, src: String, image: Option<Image>) {
+        if page_number != self.page_number {
+            return;
+        }
+        self.pending_images.remove(&src);
+        match image {
+            Some(image) => {
+                let size = (image.width, image.height);
+                self.page.image_sizes.insert(src.clone(), size);
+                self.page.images.insert(src.clone(), Arc::new(image));
+                self.fetched_images.insert(src);
+                self.list = None;
+            }
+            None => {
+                self.broken_images.insert(src);
+            }
+        }
+    }
+
+    /// Ohne Warten auf das Fenster: alles bis `height` unter der Lesestelle.
+    pub fn load_images_now(&mut self, width: f32, height: f32, blocker: Option<&Blocker>) {
+        for _ in 0..4 {
+            let wanted = self.wanted_images(width, height, 64);
+            if wanted.is_empty() {
+                break;
+            }
+            for src in wanted {
+                let image = load::image(&self.url, &src, blocker);
+                self.image_arrived(self.page_number, src, image);
+            }
         }
     }
 
@@ -947,6 +1052,33 @@ mod tests {
             scripted: true,
         });
         browser
+    }
+
+    #[test]
+    fn only_images_in_view_are_kept() {
+        let html: String = (0..40)
+            .map(|i| format!("<div><img src={i}.png width=100 height=300></div>"))
+            .collect();
+        let mut browser = open(&html, "");
+        let first = browser.wanted_images(800.0, 600.0, 100);
+        assert_eq!(first[0], "0.png");
+        assert!(first.len() < 8, "{first:?}");
+        assert!(
+            browser.wanted_images(800.0, 600.0, 100).is_empty(),
+            "unterwegs"
+        );
+        let picture = || Image {
+            width: 100,
+            height: 300,
+            pixels: vec![0; 30_000],
+        };
+        for src in first {
+            browser.image_arrived(browser.page_number(), src, Some(picture()));
+        }
+        browser.scroll_by(9000.0, 800.0, 600.0);
+        let later = browser.wanted_images(800.0, 600.0, 100);
+        assert!(browser.page.images.is_empty(), "weit weg: verworfen");
+        assert!(later.iter().any(|s| s == "31.png"), "{later:?}");
     }
 
     #[test]

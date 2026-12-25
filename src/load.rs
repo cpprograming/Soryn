@@ -17,10 +17,7 @@ const MAX_SCRIPTS: usize = 64;
 /// So viel Skript-Text je Seite höchstens.
 const MAX_SCRIPT_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SHEETS: usize = 32;
-const MAX_IMAGES: usize = 100;
-/// So viele Bytes Bilddaten je Seite; danach wird nichts Weiteres geholt.
-const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PIXELS: usize = 16_000_000;
+pub const MAX_PIXELS: usize = 16_000_000;
 /// Breiter wird kein Bild behalten; so passen rund 40 Fotos ins Kontingent.
 const MAX_IMAGE_WIDTH: u32 = 800;
 
@@ -166,23 +163,8 @@ pub fn load(
         |target| allowed(target, Kind::Stylesheet),
         |bytes| Some(decode(bytes)),
     );
-    // Zusammen höchstens so viele Bildpunkte, je 4 Byte.
-    let pixels = AtomicUsize::new(MAX_PIXELS);
-    let loaded_bytes = AtomicUsize::new(0);
-    let room = || {
-        loaded_bytes.load(Ordering::Relaxed) < MAX_IMAGE_BYTES
-            && pixels.load(Ordering::Relaxed) > MAX_PIXELS / 50
-    };
-    let mut images = fetch_all(
-        &url,
-        dom.image_sources(),
-        MAX_IMAGES,
-        |target| room() && allowed(target, Kind::Image),
-        |bytes| {
-            loaded_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
-            decode_image(&bytes, &pixels).map(Arc::new)
-        },
-    );
+    // Bilder aus dem Netz werden erst geholt, wenn man sie sieht.
+    let mut images = HashMap::new();
 
     let mut scripts = Vec::new();
     if dom.scripting {
@@ -227,7 +209,7 @@ pub fn load(
         let css = blocker.hide_css(&url, &page.dom) + &hidden_images;
         page.sheet.add(&css, true, None);
     }
-    let blocked = blocked.into_inner();
+    let blocked = blocked.into_inner() + hidden_images.lines().count();
     Ok(Loaded {
         url,
         page,
@@ -284,6 +266,16 @@ fn fetch_all<T: Send>(
         }
     });
     results.into_inner().unwrap_or_default()
+}
+
+/// Ein einzelnes Bild der Seite holen, wenn es gebraucht wird.
+pub fn image(page: &Url, src: &str, blocker: Option<&Blocker>) -> Option<Image> {
+    let target = page.join(src).ok()?;
+    if !may_follow(page, &target) || blocker.is_some_and(|b| b.blocks(page, &target, Kind::Image)) {
+        return None;
+    }
+    let (_, bytes) = read(&target).ok()?;
+    decode_image(&bytes, &AtomicUsize::new(MAX_PIXELS))
 }
 
 /// Große JPEG-Bilder gleich verkleinert entpacken: ein Foto mit 6500 Punkten

@@ -12,7 +12,7 @@ const MARGIN: f32 = 40.0;
 const SHARP: f32 = 2.0;
 const MAX_PAGES: usize = 100;
 /// Höhere Ganzseiten-Fotos werden abgeschnitten.
-const MAX_HEIGHT: f32 = 16_000.0;
+pub const MAX_HEIGHT: f32 = 16_000.0;
 
 pub fn save_png(path: &Path, pixels: &[u32], width: usize, height: usize) -> Result<(), String> {
     let out = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -109,6 +109,7 @@ fn scaled(list: &DisplayList, factor: f32, shift: f32) -> DisplayList {
         })
         .collect();
     DisplayList {
+        images: Vec::new(),
         items,
         links: Vec::new(),
         height: (list.height + 2.0 * shift) * factor,

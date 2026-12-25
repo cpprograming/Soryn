@@ -117,6 +117,7 @@ impl PdfView {
             }
         }
         DisplayList {
+            images: Vec::new(),
             items,
             links: Vec::new(),
             height: y,
