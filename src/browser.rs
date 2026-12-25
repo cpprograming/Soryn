@@ -1,10 +1,12 @@
 //! Zustand und Darstellung des Browsers, unabhängig vom Fenstersystem.
 
+use crate::finder::Suggestion;
+use crate::help;
 use crate::load::{self, Loaded};
 use crate::pdf::PdfView;
 use crate::tabs::{self, Tabs};
 use crate::trail::Step;
-use noryx::layout::Rect;
+use noryx::layout::{Item, Rect};
 use noryx::{Canvas, DisplayList, Fonts, Page};
 use url::Url;
 
@@ -24,6 +26,10 @@ pub struct Browser {
     pub tabs: Tabs,
     /// Offene Tab-Liste mit der ausgewählten Zeile.
     pub picker: Option<usize>,
+    /// Vorschläge unter dem Feld und der gewählte.
+    pub suggestions: Vec<Suggestion>,
+    pub choice: Option<usize>,
+    pub help: bool,
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
     pub input: Option<String>,
     /// Frage im Feld (z. B. nach dem Master-Passwort).
@@ -51,6 +57,9 @@ impl Browser {
             scroll: 0.0,
             tabs: Tabs::default(),
             picker: None,
+            suggestions: Vec::new(),
+            choice: None,
+            help: false,
             input: None,
             prompt: None,
             secret: false,
@@ -106,7 +115,40 @@ impl Browser {
         if !self.internal && !self.loading {
             let scroll = self.scroll;
             self.tabs.trail_mut().set_scroll(scroll);
+            let line = self.top_line();
+            self.tabs.set_line(line);
         }
+    }
+
+    /// Die erste Textzeile unterhalb der Lesestelle.
+    fn top_line(&self) -> String {
+        let Some((_, list)) = &self.list else {
+            return String::new();
+        };
+        let texts = || {
+            list.items.iter().filter_map(|item| match item {
+                Item::Text {
+                    baseline,
+                    text,
+                    x,
+                    size,
+                    ..
+                } if *baseline - *size >= self.scroll - 4.0 => Some((*baseline, *x, text)),
+                _ => None,
+            })
+        };
+        let Some(first) = texts().map(|t| t.0).reduce(f32::min) else {
+            return String::new();
+        };
+        let mut words: Vec<_> = texts().filter(|t| (t.0 - first).abs() < 1.0).collect();
+        words.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let line: Vec<&str> = words.iter().map(|w| w.2.trim()).collect();
+        line.join(" ").chars().take(100).collect()
+    }
+
+    /// Der Text der Seite, zum späteren Wiederfinden.
+    pub fn page_text(&self, max: usize) -> String {
+        self.page.dom.text(max)
     }
 
     /// Verwirft die Seite, solange eine andere lädt.
@@ -326,11 +368,60 @@ impl Browser {
             shown = chars.as_str();
         }
         canvas.text(&self.fonts, shown, 52.0, 25.0, 15.0, false, 0x222222);
-        if self.picker.is_some() {
+        if self.help {
+            self.draw_help(canvas);
+        } else if self.picker.is_some() {
             self.draw_picker(canvas);
+        } else if self.input.is_some() && !self.suggestions.is_empty() {
+            self.draw_suggestions(canvas);
         } else if self.input.is_some() && !self.secret {
             self.draw_overlay(canvas);
         }
+    }
+
+    fn draw_help(&self, canvas: &mut Canvas) {
+        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let area = Rect {
+            x: 0.0,
+            y: BAR,
+            w: width,
+            h: height - BAR,
+        };
+        canvas.fill(area, 0x26262c);
+        for (row, (key, what)) in help::LINES.iter().enumerate() {
+            let y = BAR + 34.0 + row as f32 * 28.0;
+            canvas.text(&self.fonts, key, 40.0, y, 15.0, true, 0xffe14d);
+            canvas.text(&self.fonts, what, 210.0, y, 15.0, false, 0xffffff);
+        }
+    }
+
+    fn draw_suggestions(&self, canvas: &mut Canvas) {
+        let width = canvas.width as f32;
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        for (row, suggestion) in self.suggestions.iter().enumerate() {
+            let y = BAR + row as f32 * ROW;
+            let color = if self.choice == Some(row) {
+                0x4b4b8f
+            } else {
+                0x26262c
+            };
+            canvas.fill(rect(0.0, y, width, ROW), color);
+            let kind = suggestion.kind;
+            canvas.text(&self.fonts, kind, 14.0, y + 23.0, 12.0, true, 0xffe14d);
+            let title = &suggestion.title;
+            canvas.text(&self.fonts, title, 110.0, y + 17.0, 14.0, false, 0xffffff);
+            let detail = &suggestion.detail;
+            canvas.text(&self.fonts, detail, 110.0, y + 31.0, 11.0, false, 0xa0a0b0);
+        }
+    }
+
+    /// Welcher Vorschlag an dieser Stelle steht.
+    pub fn suggestion_at(&self, y: f32) -> Option<usize> {
+        if self.input.is_none() || y < BAR {
+            return None;
+        }
+        let row = ((y - BAR) / ROW) as usize;
+        (row < self.suggestions.len()).then_some(row)
     }
 
     /// Die Zeilen der Tab-Liste: erste sichtbare und alle Treffer.
@@ -372,21 +463,39 @@ impl Browser {
             if y >= height {
                 break;
             }
-            let Some(trail) = self.tabs.get(tab) else {
+            let Some(info) = self.tabs.get(tab) else {
                 continue;
             };
+            let trail = &info.trail;
             if selected == Some(tab) {
                 canvas.fill(rect(0.0, y, width, ROW), 0x4b4b8f);
             }
             if tab == self.tabs.active() {
                 canvas.fill(rect(0.0, y, 5.0, ROW), 0xffe14d);
             }
+            // Gruppen: farbiger Strich, alle nach dem ersten eingerückt.
+            let mut left = 64.0;
+            if info.group != 0 {
+                const COLORS: [u32; 5] = [0x4db6ff, 0x6fd97a, 0xff8f6b, 0xd68cff, 0xffd24d];
+                let color = COLORS[info.group as usize % COLORS.len()];
+                canvas.fill(rect(52.0, y, 4.0, ROW), color);
+                let previous = tab.checked_sub(1).and_then(|i| self.tabs.get(i));
+                if previous.is_some_and(|p| p.group == info.group) {
+                    left += 22.0;
+                }
+            }
             let number = (tab + 1).to_string();
             canvas.text(&self.fonts, &number, 14.0, y + 24.0, 14.0, true, 0xffe14d);
             let title = tabs::label(trail);
-            canvas.text(&self.fonts, title, 64.0, y + 17.0, 14.0, false, 0xffffff);
+            canvas.text(&self.fonts, title, left, y + 17.0, 14.0, false, 0xffffff);
             let address = trail.current_url().map_or("", tabs::address);
-            canvas.text(&self.fonts, address, 64.0, y + 31.0, 11.0, false, 0xa0a0b0);
+            let below = if info.line.is_empty() {
+                address.to_string()
+            } else {
+                let short: String = address.chars().take(40).collect();
+                format!("{short}  ·  „{}“", info.line)
+            };
+            canvas.text(&self.fonts, &below, left, y + 31.0, 11.0, false, 0xa0a0b0);
             // Langes abschneiden, damit das × frei bleibt.
             canvas.fill(rect(width - 44.0, y, 44.0, ROW), 0x33333c);
             canvas.text(

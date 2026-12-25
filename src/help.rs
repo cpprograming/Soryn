@@ -1,0 +1,24 @@
+//! Die Übersicht, die beim langen Drücken der Leertaste erscheint.
+
+pub const LINES: &[(&str, &str)] = &[
+    (
+        "Leertaste",
+        "Feld öffnen: Adresse, Suche, Tab, Lesezeichen, Gelesenes, Befehl",
+    ),
+    ("Zahl + Enter", "Link mit dieser Nummer öffnen"),
+    (
+        "Pfeile im Feld",
+        "durch die Spur (leer) oder die Vorschläge",
+    ),
+    ("yt Suchwort", "auf YouTube suchen"),
+    ("Tab", "alle Tabs ansehen und suchen"),
+    ("Strg+T  Strg+W", "Tab öffnen, schließen"),
+    ("Strg+Klick", "Link in neuem Tab (gleiche Gruppe)"),
+    ("Strg+D", "Seite als Lesezeichen merken"),
+    ("Strg+S  Strg+P", "Foto, Drucken"),
+    ("Strg+B", "Werbeblocker aus und an"),
+    ("lz   pw", "Lesezeichen, Passwörter"),
+    ("später", "weggeräumte Tabs"),
+    ("vergessen", "Gelesenes löschen"),
+    ("merken aus / an", "Gelesenes nicht mehr speichern"),
+];

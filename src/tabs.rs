@@ -4,15 +4,42 @@
 use crate::trail::Trail;
 use url::Url;
 
+pub struct Tab {
+    pub trail: Trail,
+    /// Wann zuletzt angesehen (Sekunden seit 1970).
+    pub seen: u64,
+    /// Zusammengehörige Tabs haben dieselbe Zahl, `0` heißt allein.
+    pub group: u32,
+    /// Die Zeile, die zuletzt oben stand.
+    pub line: String,
+}
+
+impl Tab {
+    fn new(trail: Trail) -> Tab {
+        Tab {
+            trail,
+            seen: now(),
+            group: 0,
+            line: String::new(),
+        }
+    }
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 pub struct Tabs {
-    list: Vec<Trail>,
+    list: Vec<Tab>,
     active: usize,
 }
 
 impl Default for Tabs {
     fn default() -> Tabs {
         Tabs {
-            list: vec![Trail::default()],
+            list: vec![Tab::new(Trail::default())],
             active: 0,
         }
     }
@@ -41,34 +68,80 @@ impl Tabs {
         self.active
     }
 
-    pub fn get(&self, index: usize) -> Option<&Trail> {
+    pub fn get(&self, index: usize) -> Option<&Tab> {
         self.list.get(index)
     }
 
     pub fn trail(&self) -> &Trail {
-        &self.list[self.active]
+        &self.list[self.active].trail
     }
 
     pub fn trail_mut(&mut self) -> &mut Trail {
-        &mut self.list[self.active]
+        &mut self.list[self.active].trail
     }
 
-    /// Fügt neben dem aktiven Tab ein oder, im Hintergrund, am Ende an.
-    pub fn add(&mut self, trail: Trail, activate: bool) {
-        if activate {
-            self.active += 1;
-            self.list.insert(self.active, trail);
-        } else {
-            self.list.push(trail);
+    pub fn set_line(&mut self, line: String) {
+        self.list[self.active].line = line;
+    }
+
+    /// Hinter dem letzten Tab der Gruppe des aktiven.
+    fn group_end(&self) -> usize {
+        let group = self.list[self.active].group;
+        let same = |t: &Tab| group != 0 && t.group == group;
+        let after = self.list[self.active + 1..].iter();
+        self.active + 1 + after.take_while(|t| same(t)).count()
+    }
+
+    pub fn add(&mut self, trail: Trail) {
+        let at = self.group_end();
+        self.list.insert(at, Tab::new(trail));
+        self.active = at;
+    }
+
+    /// Im Hintergrund, in derselben Gruppe wie die Seite, von der er stammt.
+    pub fn add_behind(&mut self, trail: Trail) {
+        if self.list[self.active].group == 0 {
+            let used = self.list.iter().map(|t| t.group).max().unwrap_or(0);
+            self.list[self.active].group = used + 1;
         }
+        let at = self.group_end();
+        let mut tab = Tab::new(trail);
+        tab.group = self.list[self.active].group;
+        self.list.insert(at, tab);
     }
 
     pub fn switch(&mut self, index: usize) -> bool {
         let changed = index < self.list.len() && index != self.active;
         if changed {
+            self.list[self.active].seen = now();
             self.active = index;
+            self.list[index].seen = now();
         }
         changed
+    }
+
+    /// Entfernt, was länger als `age` Sekunden nicht angesehen wurde, und
+    /// liefert Adresse und Titel zum Aufbewahren.
+    pub fn tidy(&mut self, age: u64) -> Vec<(String, String)> {
+        let limit = now().saturating_sub(age);
+        let mut removed = Vec::new();
+        for i in (0..self.list.len()).rev() {
+            if i == self.active || self.list[i].seen >= limit {
+                continue;
+            }
+            let tab = self.list.remove(i);
+            if i < self.active {
+                self.active -= 1;
+            }
+            if let Some(url) = tab.trail.current_url() {
+                if url.scheme() != "about" {
+                    let title = tab.trail.current_title().unwrap_or("");
+                    removed.push((url.to_string(), title.to_string()));
+                }
+            }
+        }
+        removed.reverse();
+        removed
     }
 
     /// Schließt einen Tab; einer bleibt immer, notfalls ein leerer.
@@ -80,7 +153,7 @@ impl Tabs {
         let was_active = index == self.active;
         self.list.remove(index);
         if self.list.is_empty() {
-            self.list.push(Trail::default());
+            self.list.push(Tab::new(Trail::default()));
         }
         if index < self.active {
             self.active -= 1;
@@ -100,7 +173,7 @@ impl Tabs {
         }
         (0..self.list.len())
             .filter(|&i| {
-                let trail = &self.list[i];
+                let trail = &self.list[i].trail;
                 let url = trail.current_url().map_or("", Url::as_str);
                 let text = format!("{} {url}", label(trail)).to_lowercase();
                 query.split_whitespace().all(|word| text.contains(word))
@@ -109,14 +182,20 @@ impl Tabs {
     }
 
     /// Zum Merken über einen Neustart: erste Zeile der aktive Tab, dann je Tab
-    /// Scrollposition, Adresse, Titel.
+    /// Scrollposition, Adresse, Titel, zuletzt gesehen, Gruppe, Lesezeile.
     pub fn save(&self) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         let mut out = format!("{}\n", self.active);
-        for trail in &self.list {
-            let url = trail.current_url().map_or("about:start", Url::as_str);
-            let title = trail.current_title().unwrap_or("");
-            let title = title.replace(['\t', '\n', '\r'], " ");
-            out.push_str(&format!("{}\t{url}\t{title}\n", trail.scroll()));
+        for tab in &self.list {
+            let url = tab.trail.current_url().map_or("about:start", Url::as_str);
+            let title = clean(tab.trail.current_title().unwrap_or(""));
+            out.push_str(&format!(
+                "{}\t{url}\t{title}\t{}\t{}\t{}\n",
+                tab.trail.scroll(),
+                tab.seen,
+                tab.group,
+                clean(&tab.line)
+            ));
         }
         out
     }
@@ -124,9 +203,9 @@ impl Tabs {
     pub fn restore(text: &str) -> Option<Tabs> {
         let mut lines = text.lines();
         let active: usize = lines.next()?.parse().ok()?;
-        let list: Vec<Trail> = lines
+        let list: Vec<Tab> = lines
             .filter_map(|line| {
-                let mut parts = line.splitn(3, '\t');
+                let mut parts = line.split('\t');
                 let scroll: f32 = parts.next()?.parse().ok()?;
                 let url = Url::parse(parts.next()?).ok()?;
                 let title = parts.next().filter(|t| !t.is_empty());
@@ -134,7 +213,14 @@ impl Tabs {
                 trail.visit(url);
                 trail.set_title(title.map(str::to_string));
                 trail.set_scroll(scroll.max(0.0));
-                Some(trail)
+                let mut tab = Tab::new(trail);
+                // Ältere Dateien haben diese Angaben noch nicht.
+                if let Some(seen) = parts.next().and_then(|p| p.parse().ok()) {
+                    tab.seen = seen;
+                }
+                tab.group = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                tab.line = parts.next().unwrap_or("").to_string();
+                Some(tab)
             })
             .collect();
         (!list.is_empty()).then(|| Tabs {
@@ -158,12 +244,14 @@ mod tests {
     #[test]
     fn many_tabs_are_searched_closed_and_restored() {
         let mut tabs = Tabs::default();
-        tabs.close(0);
         for i in 0..500 {
-            tabs.add(tab(&format!("/{i}"), &format!("Seite {i}")), false);
+            tabs.add(tab(&format!("/{i}"), &format!("Seite {i}")));
         }
+        tabs.close(0);
+        tabs.add(tab("/500", "Seite 500"));
         assert_eq!(tabs.len(), 501);
-        assert_eq!(tabs.matches("seite 499"), [500]);
+        tabs.switch(0);
+        assert_eq!(tabs.matches("seite 499"), [499]);
         assert_eq!(tabs.matches("3"), [2]);
         assert!(tabs.switch(7));
         tabs.trail_mut().set_scroll(120.0);
@@ -171,7 +259,7 @@ mod tests {
         let again = Tabs::restore(&tabs.save()).unwrap();
         assert_eq!((again.len(), again.active()), (501, 7));
         assert_eq!(again.trail().scroll(), 120.0);
-        assert_eq!(label(again.trail()), "Seite 6");
+        assert_eq!(label(again.trail()), "Seite 7");
 
         assert!(!tabs.close(0) && tabs.active() == 6);
         assert!(tabs.close(6) && tabs.len() == 499);
@@ -181,5 +269,28 @@ mod tests {
         tabs.close(0);
         assert_eq!(tabs.len(), 1);
         assert!(Tabs::restore("Unsinn").is_none());
+    }
+
+    #[test]
+    fn links_form_a_group_and_old_tabs_are_put_away() {
+        let mut tabs = Tabs::default();
+        tabs.trail_mut()
+            .visit(Url::parse("https://suche.test/").unwrap());
+        tabs.add(tab("/anderes", "Anderes"));
+        tabs.switch(0);
+        tabs.add_behind(tab("/1", "Eins"));
+        tabs.add_behind(tab("/2", "Zwei"));
+        let titles: Vec<_> = (0..4).map(|i| label(&tabs.get(i).unwrap().trail)).collect();
+        assert_eq!(titles[1..], ["Eins", "Zwei", "Anderes"]);
+        assert!((0..3).all(|i| tabs.get(i).unwrap().group == 1));
+        assert_eq!(tabs.get(3).unwrap().group, 0);
+
+        assert!(tabs.tidy(60).is_empty());
+        tabs.list[1].seen = 0;
+        tabs.list[3].seen = 0;
+        let removed = tabs.tidy(60);
+        assert_eq!(removed.len(), 2);
+        assert_eq!(removed[0].1, "Eins");
+        assert_eq!((tabs.len(), tabs.active()), (2, 0));
     }
 }

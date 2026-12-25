@@ -3,6 +3,9 @@
 use crate::bookmarks;
 use crate::browser::{Browser, BAR, TAB_BUTTONS};
 use crate::filter::{self, Blocker};
+use crate::finder::{self, Target};
+use crate::history::{self, Visit};
+use crate::later;
 use crate::load::{self, Loaded};
 use crate::output;
 use crate::passwords::Passwords;
@@ -47,6 +50,14 @@ struct App {
     request: u64,
     /// Ziel einer noch ladenden, neuen Station.
     pending: Option<Url>,
+    /// Wozu die Vorschläge gerade berechnet sind.
+    query: String,
+    /// Meldung, die das nächste Laden überdauern soll.
+    notice: Option<String>,
+    /// Nur während einer Suche im Speicher.
+    visits: Option<Vec<Visit>>,
+    /// Hilfe durch Halten der Leertaste.
+    holding: bool,
     /// Das offene YouTube-Fenster (ein eigener Prozess).
     video: Option<std::process::Child>,
     passwords: Option<Passwords>,
@@ -72,6 +83,10 @@ pub fn run(start: &str) -> Result<(), String> {
         start: start.to_string(),
         request: 0,
         pending: None,
+        query: String::new(),
+        notice: None,
+        visits: None,
+        holding: false,
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
         clipboard: None,
@@ -86,6 +101,7 @@ pub fn run(start: &str) -> Result<(), String> {
     {
         app.browser.tabs = tabs;
     }
+    app.tidy();
     let blocker = app.blocker.clone();
     std::thread::spawn(move || {
         blocker.get_or_init(Blocker::load);
@@ -99,12 +115,128 @@ pub fn run(start: &str) -> Result<(), String> {
     app.error.map_or(Ok(()), Err)
 }
 
+/// So lange bleibt ein nicht angesehener Tab offen.
+const KEEP: u64 = 3 * 24 * 60 * 60;
+
 /// Hier stehen die offenen Tabs für den nächsten Start.
 fn session_file() -> Option<std::path::PathBuf> {
     Some(filter::data_directory()?.join("tabs.txt"))
 }
 
 impl App {
+    /// Lange nicht Angesehenes wandert nach „Später“.
+    fn tidy(&mut self) {
+        let Some(folder) = filter::data_directory() else {
+            return;
+        };
+        let old = self.browser.tabs.tidy(KEEP);
+        if old.is_empty() {
+            return;
+        }
+        let count = old.len();
+        // Ohne Speicherplatz für die Liste bleibt nur die Meldung.
+        let message = match later::add(&folder, old) {
+            Ok(()) if count == 1 => "Ein alter Tab liegt unter „später“.".into(),
+            Ok(()) => format!("{count} alte Tabs liegen unter „später“."),
+            Err(e) => format!("„Später“ nicht gespeichert: {e}"),
+        };
+        self.browser.message = Some(message.clone());
+        self.notice = Some(message);
+        self.save_session();
+    }
+
+    /// Passt die Vorschläge an das Getippte an.
+    fn suggest(&mut self) {
+        let browser = &self.browser;
+        let searching = !browser.secret && browser.prompt.is_none() && browser.picker.is_none();
+        let query = match &browser.input {
+            Some(input) if searching => input.clone(),
+            _ => String::new(),
+        };
+        if browser.input.is_none() {
+            self.visits = None;
+        }
+        if query == self.query && browser.input.is_some() {
+            return;
+        }
+        self.browser.choice = None;
+        self.browser.suggestions.clear();
+        if let (Some(folder), true) = (filter::data_directory(), query.trim().len() >= 2) {
+            let visits = self.visits.get_or_insert_with(|| history::load(&folder));
+            self.browser.suggestions = finder::find(
+                &query,
+                &self.browser.tabs,
+                &crate::bookmarks::all(&folder),
+                &later::load(&folder),
+                visits,
+            );
+        }
+        self.query = query;
+    }
+
+    /// Führt einen gewählten Vorschlag aus.
+    fn choose(&mut self, index: usize) {
+        if index >= self.browser.suggestions.len() {
+            return;
+        }
+        let suggestion = self.browser.suggestions.swap_remove(index);
+        self.browser.suggestions.clear();
+        match suggestion.target {
+            Target::Tab(tab) => {
+                self.browser.input = None;
+                self.switch_tab(tab);
+            }
+            Target::Url(url) => match Url::parse(&url) {
+                Ok(url) => self.navigate(url),
+                Err(e) => self.browser.message = Some(e.to_string()),
+            },
+            Target::Command(command) => {
+                self.browser.input = Some(command.to_string());
+                // Fehlt noch eine Angabe, bleibt das Feld offen.
+                if !command.ends_with(' ') {
+                    self.submit();
+                }
+            }
+        }
+    }
+
+    /// `hilfe`, `später`, `vergessen` und `merken`.
+    fn own_command(&mut self, command: &str) -> bool {
+        let folder = filter::data_directory();
+        match command {
+            "hilfe" | "?" => self.browser.help = true,
+            "später" => {
+                if let Some(folder) = &folder {
+                    self.browser
+                        .show_internal(&later::overview(&later::load(folder)));
+                }
+            }
+            "vergessen" => {
+                self.browser.message =
+                    Some("Löscht Gelesenes und „Später“. Zum Bestätigen: vergessen ja".into());
+            }
+            "vergessen ja" | "merken aus" | "merken an" => {
+                let result = folder
+                    .ok_or("Kein Ordner gefunden.".to_string())
+                    .and_then(|f| match command {
+                        "vergessen ja" => history::forget(&f).and_then(|()| later::clear(&f)),
+                        _ => history::remember(&f, command == "merken an"),
+                    });
+                self.visits = None;
+                self.browser.message = Some(match result {
+                    Ok(()) if command == "vergessen ja" => "Vergessen.".into(),
+                    Ok(()) if command == "merken an" => "Gelesenes wird wieder gemerkt.".into(),
+                    Ok(()) => "Gelesenes wird nicht mehr gemerkt.".into(),
+                    Err(e) => e,
+                });
+            }
+            _ => return false,
+        }
+        self.browser.input = None;
+        self.redraw();
+        true
+    }
+
     fn save_session(&self) {
         if let Some(file) = session_file() {
             // Ohne gespeicherte Tabs läuft der Browser trotzdem.
@@ -153,7 +285,7 @@ impl App {
     fn new_tab(&mut self) {
         self.close_picker();
         self.leave_tab();
-        self.browser.tabs.add(Trail::default(), true);
+        self.browser.tabs.add(Trail::default());
         self.show_tab();
         self.browser.input = Some(String::new());
     }
@@ -162,7 +294,7 @@ impl App {
     fn open_behind(&mut self, url: Url) {
         let mut trail = Trail::default();
         trail.visit(url);
-        self.browser.tabs.add(trail, false);
+        self.browser.tabs.add_behind(trail);
         self.browser.message = Some("In neuem Tab gemerkt.".into());
         self.save_session();
         self.redraw();
@@ -181,6 +313,7 @@ impl App {
 
     fn open_picker(&mut self) {
         self.close_field();
+        self.tidy();
         self.browser.picker = Some(self.browser.tabs.active());
         self.browser.prompt = Some("Tab suchen: Name oder Nummer");
         self.browser.input = Some(String::new());
@@ -350,6 +483,9 @@ impl App {
             return;
         }
         let command = input.trim();
+        if self.own_command(command) {
+            return;
+        }
         let prints =
             command == "drucken" || command.starts_with("drucken ") && command.ends_with(".pdf");
         if command == "foto" || command == "foto ganz" || prints {
@@ -600,7 +736,19 @@ impl App {
             Key::Named(NamedKey::F5) => self.reload(),
             _ if self.browser.input.is_some() => match key.as_ref() {
                 Key::Named(NamedKey::Escape) => self.close_field(),
-                Key::Named(NamedKey::Enter) => self.submit(),
+                Key::Named(NamedKey::Enter) => match self.browser.choice {
+                    Some(index) => self.choose(index),
+                    None => self.submit(),
+                },
+                // Mit Vorschlägen wählen die Pfeile darin aus.
+                Key::Named(NamedKey::ArrowDown) if !self.browser.suggestions.is_empty() => {
+                    let last = self.browser.suggestions.len() - 1;
+                    self.browser.choice =
+                        Some(self.browser.choice.map_or(0, |c| (c + 1).min(last)));
+                }
+                Key::Named(NamedKey::ArrowUp) if !self.browser.suggestions.is_empty() => {
+                    self.browser.choice = self.browser.choice.and_then(|c| c.checked_sub(1));
+                }
                 Key::Character("v") if command => self.paste(),
                 // Während einer Passwortfrage keine Spur-Sprünge.
                 Key::Named(
@@ -708,7 +856,7 @@ impl ApplicationHandler<Done> for App {
                         return;
                     }
                     // Eine mitgegebene Adresse kommt in einen neuen Tab.
-                    self.browser.tabs.add(Trail::default(), true);
+                    self.browser.tabs.add(Trail::default());
                 }
                 match load::parse_input(&start) {
                     Ok(url) => self.navigate(url),
@@ -730,6 +878,7 @@ impl ApplicationHandler<Done> for App {
             return;
         }
         self.pending = None;
+        let loaded_new = done.visit && done.result.is_ok();
         if done.visit {
             let url = done.result.as_ref().map_or(&done.url, |l| &l.url);
             self.browser.tabs.trail_mut().visit(url.clone());
@@ -740,11 +889,20 @@ impl ApplicationHandler<Done> for App {
             Ok(loaded) => self.browser.show(loaded),
             Err(message) => self.browser.show_error(done.url, &message),
         }
+        self.browser.message = self.notice.take();
         let title = self.browser.page_title();
         self.browser.tabs.trail_mut().set_title(title);
         if let Some(scroll) = resume {
             self.browser.scroll = scroll;
             self.scroll(0.0);
+        }
+        if let (true, Some(folder)) = (loaded_new, filter::data_directory()) {
+            let url = self.browser.url.to_string();
+            let title = self.browser.page_title().unwrap_or_default();
+            let text = self.browser.page_text(history::TEXT);
+            // Die Seite ist wichtiger als der Eintrag zum Wiederfinden.
+            let _ = history::record(&folder, &url, &title, &text)
+                .and_then(|()| later::remove(&folder, &url));
         }
         self.save_session();
         if let Some(screen) = &self.screen {
@@ -807,7 +965,12 @@ impl ApplicationHandler<Done> for App {
                 let (width, height, _) = self.size();
                 let (x, y) = self.mouse;
                 let behind = button == MouseButton::Middle || self.modifiers.control_key();
-                if y >= BAR && self.browser.picker.is_some() {
+                self.browser.help = false;
+                if let Some(index) = self.browser.suggestion_at(y) {
+                    self.choose(index);
+                    self.suggest();
+                    self.redraw();
+                } else if y >= BAR && self.browser.picker.is_some() {
                     match self.browser.picker_hit(x, y, width.floor(), height) {
                         Some((tab, true)) => self.close_tab(tab),
                         Some((tab, false)) => {
@@ -843,7 +1006,29 @@ impl ApplicationHandler<Done> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(event_loop, event.logical_key, event.text.as_deref());
+                let space = event.logical_key == Key::Named(NamedKey::Space);
+                let empty = self
+                    .browser
+                    .input
+                    .as_ref()
+                    .is_some_and(|i| i.trim().is_empty());
+                if space && event.repeat && empty {
+                    // Lange gehalten: Hilfe statt Leerzeichen.
+                    self.holding = !self.browser.secret && self.browser.picker.is_none();
+                    self.browser.help = self.holding;
+                } else {
+                    self.browser.help = false;
+                    self.key(event_loop, event.logical_key, event.text.as_deref());
+                    self.suggest();
+                }
+                self.redraw();
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.logical_key == Key::Named(NamedKey::Space) && self.holding =>
+            {
+                self.holding = false;
+                self.browser.help = false;
+                self.redraw();
             }
             _ => {}
         }

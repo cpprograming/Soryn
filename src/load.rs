@@ -28,6 +28,7 @@ const START_PAGE: &str = "<title>Soryn</title>
 <ul>
 <li><a href='https://example.com/'>example.com</a></li>
 <li><a href='https://www.youtube.com/'>YouTube</a> (suchen: <b>yt</b> und Suchwort)</li>
+<li><b>Leertaste halten</b> zeigt alles</li>
 <li><b>Tab</b> alle Tabs · <b>Strg+T</b> neu · <b>Strg+W</b> schließen</li>
 <li><b>foto</b> und <b>drucken</b> (Strg+S, Strg+P)</li>
 <li><b>lz</b> Lesezeichen (Strg+D merkt die Seite) · <b>pw</b> Passwörter</li>

@@ -96,6 +96,11 @@ pub fn command(data: &Path, input: &str, current: (&str, &str)) -> Result<Reply,
     })
 }
 
+/// Alle Lesezeichen im Soryn-Ordner, für die Suche.
+pub fn all(data: &Path) -> Vec<Bookmark> {
+    load(&data.join("lesezeichen.html")).unwrap_or_default()
+}
+
 fn load(path: &Path) -> Result<Vec<Bookmark>, String> {
     if !path.exists() {
         return Ok(Vec::new());

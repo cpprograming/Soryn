@@ -63,6 +63,17 @@ WebView2 nötig (bei Windows 11 dabei). Ohne Videofenster bauen:
 wird die Web-Ansicht entfernt. Beim Zurückholen lädt sie an derselben Stelle
 neu (Kommentar-Position und Eingaben gehen dabei verloren).
 
+## Ein Feld für alles
+
+Leertaste, dann tippen: Soryn schlägt offene Tabs, Lesezeichen, Besuchtes,
+Text früher gelesener Seiten und Befehle vor. `↓` wählt, `Enter` öffnet; ohne
+Auswahl gilt das Getippte wie gehabt. **Leertaste halten** (oder `hilfe`) zeigt
+alle Möglichkeiten.
+
+Gelesenes wird nur auf diesem Rechner gespeichert (`verlauf.txt` im
+Soryn-Ordner, **unverschlüsselt**, höchstens 8 MB). `vergessen` löscht es,
+`merken aus` schaltet das Speichern ab.
+
 ## Tabs
 
 | Taste | Wirkung |
@@ -72,6 +83,10 @@ neu (Kommentar-Position und Eingaben gehen dabei verloren).
 | `Tab` / Zahl oben rechts | Liste aller Tabs: tippen zum Suchen, `Enter`, `Entf` schließt |
 | `Strg+Tab`, `Strg+1`…`9` | wechseln |
 | `Strg+Klick` / mittlere Maustaste | Link in neuem Tab |
+
+Tabs, die drei Tage nicht angesehen wurden, wandern nach `später`. Links, die
+man in neuen Tabs öffnet, bilden mit ihrer Ausgangsseite eine Gruppe. Die Liste
+zeigt je Tab auch die Zeile, an der man zuletzt war.
 
 Nur der sichtbare Tab hat eine geladene Seite. Beim Zurückkehren wird sie neu
 geladen und an die alte Lesestelle gescrollt. Die Tabs bleiben über einen
