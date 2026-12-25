@@ -2,13 +2,18 @@
 
 use crate::load::{self, Loaded};
 use crate::pdf::PdfView;
-use crate::trail::{Step, Trail};
+use crate::tabs::{self, Tabs};
+use crate::trail::Step;
 use noryx::layout::Rect;
 use noryx::{Canvas, DisplayList, Fonts, Page};
 use url::Url;
 
 /// Höhe der Adresszeile in logischen Pixeln.
 pub const BAR: f32 = 40.0;
+/// Breite für „Tabs“ und „+“ rechts in der Adresszeile.
+pub const TAB_BUTTONS: f32 = 70.0;
+/// Höhe einer Zeile der Tab-Liste.
+const ROW: f32 = 36.0;
 
 pub struct Browser {
     pub fonts: Fonts,
@@ -16,7 +21,9 @@ pub struct Browser {
     page: Page,
     list: Option<(f32, DisplayList)>,
     pub scroll: f32,
-    pub trail: Trail,
+    pub tabs: Tabs,
+    /// Offene Tab-Liste mit der ausgewählten Zeile.
+    pub picker: Option<usize>,
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
     pub input: Option<String>,
     /// Frage im Feld (z. B. nach dem Master-Passwort).
@@ -42,7 +49,8 @@ impl Browser {
             page: Page::parse(""),
             list: None,
             scroll: 0.0,
-            trail: Trail::default(),
+            tabs: Tabs::default(),
+            picker: None,
             input: None,
             prompt: None,
             secret: false,
@@ -75,6 +83,7 @@ impl Browser {
 
     /// Zeigt eine eigene Übersicht, ohne sie in die Spur aufzunehmen.
     pub fn show_internal(&mut self, html: &str) {
+        self.remember_scroll();
         self.page = Page::parse(html);
         self.internal = true;
         self.pdf = None;
@@ -90,6 +99,48 @@ impl Browser {
             pdf: None,
             blocked: 0,
         });
+    }
+
+    /// Merkt sich die Lesestelle, bevor die Seite verlassen wird.
+    pub fn remember_scroll(&mut self) {
+        if !self.internal && !self.loading {
+            let scroll = self.scroll;
+            self.tabs.trail_mut().set_scroll(scroll);
+        }
+    }
+
+    /// Verwirft die Seite, solange eine andere lädt.
+    pub fn clear(&mut self, url: Url) {
+        self.url = url;
+        self.page = Page::parse("");
+        self.pdf = None;
+        self.list = None;
+        self.scroll = 0.0;
+        self.internal = false;
+        self.blocked = 0;
+        self.message = None;
+    }
+
+    /// Die ganze Seite in der angegebenen Breite.
+    pub fn layout_for(&self, width: f32) -> DisplayList {
+        self.page.layout(width, &self.fonts)
+    }
+
+    /// Bildpunkte der ganzen Seite ohne Adresszeile, samt Höhe.
+    pub fn full_page(&self, width: usize, max: f32) -> Result<(Vec<u32>, usize), String> {
+        if self.pdf.is_some() {
+            return Err("Bei PDF-Dateien geht nur „foto“.".into());
+        }
+        let list = self.layout_for(width as f32);
+        let height = list.height.min(max).max(1.0) as usize;
+        let mut pixels = vec![0; width * height];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width,
+            height,
+        };
+        canvas.page(&list, &self.fonts, 0.0, 0.0);
+        Ok((pixels, height))
     }
 
     pub fn page_title(&self) -> Option<String> {
@@ -221,7 +272,7 @@ impl Browser {
         let rect = |x, y, w, h| Rect { x, y, w, h };
         canvas.fill(rect(0.0, 0.0, width, BAR), 0xe6e6ea);
         canvas.fill(rect(0.0, BAR - 1.0, width, 1.0), 0xbbbbbb);
-        let back = if !self.trail.can(Step::Back) {
+        let back = if !self.tabs.trail().can(Step::Back) {
             0xaaaaaa
         } else {
             0x222222
@@ -241,9 +292,16 @@ impl Browser {
         } else {
             self.fonts.width(&note, 13.0, false) + 10.0
         };
-        let x = width - note_width;
+        let x = width - note_width - TAB_BUTTONS;
         canvas.text(&self.fonts, &note, x, 25.0, 13.0, false, 0x555555);
-        let field = rect(44.0, 6.0, width - 52.0 - note_width, 27.0);
+        let count = self.tabs.len().to_string();
+        let left = width - TAB_BUTTONS;
+        canvas.fill(rect(left + 2.0, 9.0, 36.0, 22.0), 0x555555);
+        canvas.fill(rect(left + 4.0, 11.0, 32.0, 18.0), 0xffffff);
+        let middle = left + 20.0 - self.fonts.width(&count, 13.0, true) / 2.0;
+        canvas.text(&self.fonts, &count, middle, 25.0, 13.0, true, 0x222222);
+        canvas.text(&self.fonts, "+", left + 49.0, 27.0, 22.0, false, 0x222222);
+        let field = rect(44.0, 6.0, width - 52.0 - note_width - TAB_BUTTONS, 27.0);
         canvas.fill(field, 0xffffff);
         let text = match &self.input {
             Some(input) if input.is_empty() && self.prompt.is_some() => {
@@ -268,8 +326,78 @@ impl Browser {
             shown = chars.as_str();
         }
         canvas.text(&self.fonts, shown, 52.0, 25.0, 15.0, false, 0x222222);
-        if self.input.is_some() && !self.secret {
+        if self.picker.is_some() {
+            self.draw_picker(canvas);
+        } else if self.input.is_some() && !self.secret {
             self.draw_overlay(canvas);
+        }
+    }
+
+    /// Die Zeilen der Tab-Liste: erste sichtbare und alle Treffer.
+    fn picker_rows(&self, height: f32) -> (usize, Vec<usize>) {
+        let found = self.tabs.matches(self.input.as_deref().unwrap_or(""));
+        let fits = (((height - BAR) / ROW) as usize).max(1);
+        let selected = self.picker.unwrap_or(0);
+        let first = selected
+            .saturating_sub(fits / 2)
+            .min(found.len().saturating_sub(fits));
+        (first, found)
+    }
+
+    /// Der ausgewählte Tab der offenen Liste.
+    pub fn picked(&self) -> Option<usize> {
+        let found = self.tabs.matches(self.input.as_deref().unwrap_or(""));
+        let selected = self.picker?.min(found.len().checked_sub(1)?);
+        Some(found[selected])
+    }
+
+    /// Klick in die Tab-Liste: welcher Tab, und ob auf sein ×.
+    pub fn picker_hit(&self, x: f32, y: f32, width: f32, height: f32) -> Option<(usize, bool)> {
+        let (first, found) = self.picker_rows(height);
+        if y < BAR {
+            return None;
+        }
+        let tab = *found.get(first + ((y - BAR) / ROW) as usize)?;
+        Some((tab, x > width - 44.0))
+    }
+
+    fn draw_picker(&mut self, canvas: &mut Canvas) {
+        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        canvas.fill(rect(0.0, BAR, width, height - BAR), 0x26262c);
+        let (first, found) = self.picker_rows(height);
+        let selected = self.picked();
+        for (row, &tab) in found.iter().skip(first).enumerate() {
+            let y = BAR + row as f32 * ROW;
+            if y >= height {
+                break;
+            }
+            let Some(trail) = self.tabs.get(tab) else {
+                continue;
+            };
+            if selected == Some(tab) {
+                canvas.fill(rect(0.0, y, width, ROW), 0x4b4b8f);
+            }
+            if tab == self.tabs.active() {
+                canvas.fill(rect(0.0, y, 5.0, ROW), 0xffe14d);
+            }
+            let number = (tab + 1).to_string();
+            canvas.text(&self.fonts, &number, 14.0, y + 24.0, 14.0, true, 0xffe14d);
+            let title = tabs::label(trail);
+            canvas.text(&self.fonts, title, 64.0, y + 17.0, 14.0, false, 0xffffff);
+            let address = trail.current_url().map_or("", tabs::address);
+            canvas.text(&self.fonts, address, 64.0, y + 31.0, 11.0, false, 0xa0a0b0);
+            // Langes abschneiden, damit das × frei bleibt.
+            canvas.fill(rect(width - 44.0, y, 44.0, ROW), 0x33333c);
+            canvas.text(
+                &self.fonts,
+                "×",
+                width - 28.0,
+                y + 25.0,
+                20.0,
+                false,
+                0xffffff,
+            );
         }
     }
 
@@ -293,7 +421,7 @@ impl Browser {
             canvas.text(&self.fonts, &label, x, y + 12.0, 12.0, true, 0x000000);
         }
 
-        let lines = self.trail.lines();
+        let lines = self.tabs.trail().lines();
         if lines.len() < 2 {
             return;
         }

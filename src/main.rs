@@ -6,8 +6,10 @@ mod csv;
 mod files;
 mod filter;
 mod load;
+mod output;
 mod passwords;
 mod pdf;
+mod tabs;
 mod trail;
 mod vault;
 mod window;
@@ -51,15 +53,5 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
         height: HEIGHT,
     });
 
-    let out = std::fs::File::create(file).map_err(|e| e.to_string())?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(out), WIDTH as u32, HEIGHT as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    let rgb: Vec<u8> = pixels
-        .iter()
-        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
-        .collect();
-    encoder
-        .write_header()
-        .and_then(|mut w| w.write_image_data(&rgb))
-        .map_err(|e| e.to_string())
+    output::save_png(std::path::Path::new(file), &pixels, WIDTH, HEIGHT)
 }

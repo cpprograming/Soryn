@@ -6,6 +6,8 @@ use url::Url;
 struct Station {
     url: Url,
     title: Option<String>,
+    /// Wo zuletzt gelesen wurde.
+    scroll: f32,
     parent: Option<usize>,
     children: Vec<usize>,
     /// Zuletzt benutzter Abzweig, für „vorwärts“.
@@ -40,6 +42,7 @@ impl Trail {
             self.stations.push(Station {
                 url,
                 title: None,
+                scroll: 0.0,
                 parent: None,
                 children: Vec::new(),
                 last: None,
@@ -60,6 +63,7 @@ impl Trail {
             self.stations.push(Station {
                 url,
                 title: None,
+                scroll: 0.0,
                 parent: Some(self.current),
                 children: Vec::new(),
                 last: None,
@@ -75,6 +79,20 @@ impl Trail {
     pub fn set_title(&mut self, title: Option<String>) {
         if let Some(station) = self.stations.get_mut(self.current) {
             station.title = title;
+        }
+    }
+
+    pub fn current_url(&self) -> Option<&Url> {
+        self.stations.get(self.current).map(|s| &s.url)
+    }
+
+    pub fn scroll(&self) -> f32 {
+        self.stations.get(self.current).map_or(0.0, |s| s.scroll)
+    }
+
+    pub fn set_scroll(&mut self, scroll: f32) {
+        if let Some(station) = self.stations.get_mut(self.current) {
+            station.scroll = scroll;
         }
     }
 

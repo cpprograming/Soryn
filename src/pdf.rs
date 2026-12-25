@@ -125,7 +125,11 @@ impl PdfView {
         }
     }
 
-    fn render(&mut self, page: usize, width: f32) -> Option<Arc<Image>> {
+    pub fn page_count(&self) -> usize {
+        self.sizes.len()
+    }
+
+    pub fn render(&mut self, page: usize, width: f32) -> Option<Arc<Image>> {
         let width = width as u16;
         if let Some((.., image)) = self.cache.iter().find(|c| c.0 == page && c.1 == width) {
             return Some(image.clone());

@@ -1,11 +1,13 @@
 //! Fenster, Eingaben und Ausgabe (winit + softbuffer, ohne GPU).
 
 use crate::bookmarks;
-use crate::browser::{Browser, BAR};
+use crate::browser::{Browser, BAR, TAB_BUTTONS};
 use crate::filter::{self, Blocker};
 use crate::load::{self, Loaded};
+use crate::output;
 use crate::passwords::Passwords;
-use crate::trail::Step;
+use crate::tabs::Tabs;
+use crate::trail::{Step, Trail};
 use crate::vault::Cost;
 use crate::youtube;
 use std::num::NonZeroU32;
@@ -43,6 +45,8 @@ struct App {
     start: String,
     /// Nummer der neuesten Anfrage; ältere Antworten werden verworfen.
     request: u64,
+    /// Ziel einer noch ladenden, neuen Station.
+    pending: Option<Url>,
     /// Das offene YouTube-Fenster (ein eigener Prozess).
     video: Option<std::process::Child>,
     passwords: Option<Passwords>,
@@ -67,6 +71,7 @@ pub fn run(start: &str) -> Result<(), String> {
         blocker: Arc::default(),
         start: start.to_string(),
         request: 0,
+        pending: None,
         video: None,
         passwords: filter::data_directory().map(|d| Passwords::new(&d, Cost::default())),
         clipboard: None,
@@ -75,6 +80,12 @@ pub fn run(start: &str) -> Result<(), String> {
         modifiers: ModifiersState::empty(),
         error: None,
     };
+    if let Some(tabs) = session_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|text| Tabs::restore(&text))
+    {
+        app.browser.tabs = tabs;
+    }
     let blocker = app.blocker.clone();
     std::thread::spawn(move || {
         blocker.get_or_init(Blocker::load);
@@ -83,14 +94,180 @@ pub fn run(start: &str) -> Result<(), String> {
     // Beim Beenden kein Passwort in der Zwischenablage zurücklassen.
     app.wipe_clipboard();
     app.close_video();
+    app.browser.remember_scroll();
+    app.save_session();
     app.error.map_or(Ok(()), Err)
 }
 
+/// Hier stehen die offenen Tabs für den nächsten Start.
+fn session_file() -> Option<std::path::PathBuf> {
+    Some(filter::data_directory()?.join("tabs.txt"))
+}
+
 impl App {
+    fn save_session(&self) {
+        if let Some(file) = session_file() {
+            // Ohne gespeicherte Tabs läuft der Browser trotzdem.
+            let _ = crate::vault::write_private(&file, self.browser.tabs.save().as_bytes());
+        }
+    }
+
+    /// Vor dem Verlassen eines Tabs: Lesestelle und Ladeziel festhalten.
+    fn leave_tab(&mut self) {
+        self.browser.remember_scroll();
+        if let Some(url) = self.pending.take() {
+            self.browser.tabs.trail_mut().visit(url);
+        }
+        self.request += 1;
+        self.browser.loading = false;
+    }
+
+    /// Lädt, was im aktiven Tab zuletzt zu sehen war.
+    fn show_tab(&mut self) {
+        match self.browser.tabs.trail().current_url().cloned() {
+            Some(url) => {
+                self.browser.clear(url.clone());
+                if youtube::is_youtube(&url) {
+                    self.open_video(&url);
+                } else {
+                    self.open(url, false);
+                }
+            }
+            None => {
+                let url = Url::parse("about:start").expect("feste Adresse");
+                self.browser.clear(url.clone());
+                self.open(url, true);
+            }
+        }
+        self.save_session();
+    }
+
+    fn switch_tab(&mut self, index: usize) {
+        if index < self.browser.tabs.len() && index != self.browser.tabs.active() {
+            self.leave_tab();
+            self.browser.tabs.switch(index);
+            self.show_tab();
+        }
+    }
+
+    fn new_tab(&mut self) {
+        self.close_picker();
+        self.leave_tab();
+        self.browser.tabs.add(Trail::default(), true);
+        self.show_tab();
+        self.browser.input = Some(String::new());
+    }
+
+    /// Ein Tab im Hintergrund lädt erst, wenn man ihn ansieht.
+    fn open_behind(&mut self, url: Url) {
+        let mut trail = Trail::default();
+        trail.visit(url);
+        self.browser.tabs.add(trail, false);
+        self.browser.message = Some("In neuem Tab gemerkt.".into());
+        self.save_session();
+        self.redraw();
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        if index == self.browser.tabs.active() {
+            self.leave_tab();
+        }
+        if self.browser.tabs.close(index) {
+            self.show_tab();
+        }
+        self.save_session();
+        self.redraw();
+    }
+
+    fn open_picker(&mut self) {
+        self.close_field();
+        self.browser.picker = Some(self.browser.tabs.active());
+        self.browser.prompt = Some("Tab suchen: Name oder Nummer");
+        self.browser.input = Some(String::new());
+        self.redraw();
+    }
+
+    fn close_picker(&mut self) {
+        if self.browser.picker.take().is_some() {
+            self.close_field();
+        }
+    }
+
+    /// Tasten, solange die Tab-Liste offen ist.
+    fn picker_key(&mut self, key: Key<&str>, text: Option<&str>) {
+        let selected = self.browser.picker.unwrap_or(0);
+        let count = self
+            .browser
+            .tabs
+            .matches(self.browser.input.as_deref().unwrap_or(""))
+            .len();
+        match key {
+            Key::Named(NamedKey::Escape | NamedKey::Tab) => self.close_picker(),
+            Key::Named(NamedKey::Enter) => {
+                let tab = self.browser.picked();
+                self.close_picker();
+                if let Some(tab) = tab {
+                    self.switch_tab(tab);
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.browser.picker = Some(selected.saturating_sub(1));
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.browser.picker = Some((selected + 1).min(count.saturating_sub(1)));
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some(tab) = self.browser.picked() {
+                    self.close_tab(tab);
+                }
+            }
+            other => {
+                if let Some(input) = &mut self.browser.input {
+                    if other == Key::Named(NamedKey::Backspace) {
+                        input.pop();
+                    } else if let Some(text) = text {
+                        input.extend(text.chars().filter(|c| !c.is_control()));
+                    }
+                    self.browser.picker = Some(0);
+                }
+            }
+        }
+    }
+
+    /// `foto`, `foto ganz`, `drucken` und `drucken DATEI.pdf`.
+    fn output_command(&mut self, command: &str) {
+        let (width, height, _) = self.size();
+        let result = match command {
+            "foto" | "foto ganz" => output::screenshot(
+                &mut self.browser,
+                width as usize,
+                height as usize,
+                command == "foto ganz",
+            )
+            .map(|path| format!("Foto: {}", path.display())),
+            _ => output::print_document(&mut self.browser).and_then(|pdf| {
+                match command.strip_prefix("drucken ") {
+                    Some(target) => {
+                        let target = crate::files::user_path(target);
+                        crate::files::write_new(&target, &pdf)?;
+                        Ok(format!("PDF: {}", target.display()))
+                    }
+                    None => {
+                        let folder = filter::data_directory().ok_or("Kein Ordner gefunden.")?;
+                        output::send_to_printer(&pdf, &folder)
+                    }
+                }
+            }),
+        };
+        self.browser.message = Some(result.unwrap_or_else(|message| message));
+        self.redraw();
+    }
+
     /// Lädt im Hintergrund, damit das Fenster bedienbar bleibt.
     fn open(&mut self, url: Url, visit: bool) {
         self.request += 1;
         self.browser.loading = true;
+        self.pending = visit.then(|| url.clone());
         let (request, proxy) = (self.request, self.proxy.clone());
         let blocker = self.browser.blocking.then(|| self.blocker.clone());
         std::thread::spawn(move || {
@@ -144,16 +321,19 @@ impl App {
             self.open_video(&url);
             return;
         }
+        self.browser.remember_scroll();
         self.open(url, true);
     }
 
     fn step(&mut self, step: Step) {
-        if let Some(url) = self.browser.trail.step(step) {
+        self.browser.remember_scroll();
+        if let Some(url) = self.browser.tabs.trail_mut().step(step) {
             self.open(url, false);
         }
     }
 
     fn reload(&mut self) {
+        self.browser.remember_scroll();
         self.open(self.browser.url.clone(), false);
     }
 
@@ -167,6 +347,14 @@ impl App {
         if bookmarks::wants(&input) {
             self.browser.input = None;
             self.bookmark(&input);
+            return;
+        }
+        let command = input.trim();
+        let prints =
+            command == "drucken" || command.starts_with("drucken ") && command.ends_with(".pdf");
+        if command == "foto" || command == "foto ganz" || prints {
+            self.browser.input = None;
+            self.output_command(command);
             return;
         }
         let (width, height, _) = self.size();
@@ -185,7 +373,12 @@ impl App {
             self.browser.message = Some("Kein Ordner zum Speichern gefunden.".into());
             return;
         };
-        let title = self.browser.trail.current_title().unwrap_or_default();
+        let title = self
+            .browser
+            .tabs
+            .trail()
+            .current_title()
+            .unwrap_or_default();
         match bookmarks::command(&folder, command, (self.browser.url.as_str(), title)) {
             Ok(reply) => {
                 if let Some(html) = &reply.page {
@@ -222,6 +415,7 @@ impl App {
 
     /// Das Feld bleibt offen, solange der Passwort-Manager etwas fragt.
     fn sync_field(&mut self) {
+        self.browser.picker = None;
         let Some(passwords) = &self.passwords else {
             return;
         };
@@ -343,8 +537,58 @@ impl App {
     fn key(&mut self, event_loop: &ActiveEventLoop, key: Key, text: Option<&str>) {
         let command = self.modifiers.control_key() || self.modifiers.super_key();
         let (_, height, _) = self.size();
+        // Während einer Passwortfrage keine Tab-Befehle.
+        if !self.browser.secret {
+            let (active, count) = (self.browser.tabs.active(), self.browser.tabs.len());
+            let shift = self.modifiers.shift_key();
+            let handled = match key.as_ref() {
+                Key::Character("t") if command => {
+                    self.new_tab();
+                    true
+                }
+                Key::Character("w") if command => {
+                    self.close_picker();
+                    self.close_tab(active);
+                    true
+                }
+                Key::Named(NamedKey::Tab) if command => {
+                    self.close_picker();
+                    let step = if shift { count - 1 } else { 1 };
+                    self.switch_tab((active + step) % count);
+                    true
+                }
+                Key::Character(digit) if command => digit
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .map(|n| self.switch_tab(n))
+                    .is_some(),
+                _ if self.browser.picker.is_some() && !command => {
+                    self.picker_key(key.as_ref(), text);
+                    true
+                }
+                Key::Named(NamedKey::Tab) => {
+                    self.open_picker();
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                self.redraw();
+                return;
+            }
+        }
         match key.as_ref() {
-            Key::Character("l") if command => self.browser.input = Some(String::new()),
+            Key::Character("s") if command && !self.browser.secret => self.output_command("foto"),
+            // Erst noch Enter, damit nichts versehentlich gedruckt wird.
+            Key::Character("p") if command && !self.browser.secret => {
+                self.close_picker();
+                self.browser.input = Some("drucken".into());
+            }
+            Key::Character("l") if command => {
+                self.close_picker();
+                self.browser.input = Some(String::new());
+            }
             Key::Character("r") if command => self.reload(),
             // Blocker aus- und einschalten, falls eine Seite kaputt aussieht.
             Key::Character("b") if command => {
@@ -457,6 +701,15 @@ impl ApplicationHandler<Done> for App {
             Ok(screen) => {
                 self.screen = Some(screen);
                 let start = std::mem::take(&mut self.start);
+                let restored = self.browser.tabs.trail().current_url().is_some();
+                if restored {
+                    if start == "about:start" {
+                        self.show_tab();
+                        return;
+                    }
+                    // Eine mitgegebene Adresse kommt in einen neuen Tab.
+                    self.browser.tabs.add(Trail::default(), true);
+                }
                 match load::parse_input(&start) {
                     Ok(url) => self.navigate(url),
                     Err(message) => {
@@ -476,15 +729,24 @@ impl ApplicationHandler<Done> for App {
         if done.request != self.request {
             return;
         }
+        self.pending = None;
         if done.visit {
             let url = done.result.as_ref().map_or(&done.url, |l| &l.url);
-            self.browser.trail.visit(url.clone());
+            self.browser.tabs.trail_mut().visit(url.clone());
         }
+        // Beim Zurückkehren dort weiterlesen, wo man war.
+        let resume = (!done.visit).then(|| self.browser.tabs.trail().scroll());
         match done.result {
             Ok(loaded) => self.browser.show(loaded),
             Err(message) => self.browser.show_error(done.url, &message),
         }
-        self.browser.trail.set_title(self.browser.page_title());
+        let title = self.browser.page_title();
+        self.browser.tabs.trail_mut().set_title(title);
+        if let Some(scroll) = resume {
+            self.browser.scroll = scroll;
+            self.scroll(0.0);
+        }
+        self.save_session();
         if let Some(screen) = &self.screen {
             screen.window.set_title(&self.browser.title());
         }
@@ -504,6 +766,21 @@ impl ApplicationHandler<Done> for App {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => {
                 let scale = self.size().2;
+                if self.browser.picker.is_some() {
+                    // Die Liste folgt der Auswahl.
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => lines < 0.0,
+                        MouseScrollDelta::PixelDelta(p) => p.y < 0.0,
+                    };
+                    let key = if down {
+                        NamedKey::ArrowDown
+                    } else {
+                        NamedKey::ArrowUp
+                    };
+                    self.picker_key(Key::Named(key), None);
+                    self.redraw();
+                    return;
+                }
                 self.scroll(match delta {
                     MouseScrollDelta::LineDelta(_, lines) => -lines * 48.0,
                     MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
@@ -524,12 +801,33 @@ impl ApplicationHandler<Done> for App {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
-                button: MouseButton::Left,
+                button: button @ (MouseButton::Left | MouseButton::Middle),
                 ..
             } => {
-                let (width, _, _) = self.size();
+                let (width, height, _) = self.size();
                 let (x, y) = self.mouse;
-                if y < BAR {
+                let behind = button == MouseButton::Middle || self.modifiers.control_key();
+                if y >= BAR && self.browser.picker.is_some() {
+                    match self.browser.picker_hit(x, y, width.floor(), height) {
+                        Some((tab, true)) => self.close_tab(tab),
+                        Some((tab, false)) => {
+                            self.close_picker();
+                            self.switch_tab(tab);
+                        }
+                        None => {}
+                    }
+                    self.redraw();
+                } else if y < BAR && x >= width - 30.0 && !self.browser.secret {
+                    self.new_tab();
+                } else if y < BAR && x >= width - TAB_BUTTONS && !self.browser.secret {
+                    if self.browser.picker.is_some() {
+                        self.close_picker();
+                    } else {
+                        self.open_picker();
+                    }
+                    self.redraw();
+                } else if y < BAR {
+                    self.close_picker();
                     if x < 40.0 {
                         self.step(Step::Back);
                     } else if !self.browser.secret {
@@ -537,7 +835,11 @@ impl ApplicationHandler<Done> for App {
                         self.redraw();
                     }
                 } else if let Some(url) = self.browser.link_at(x, y, width.floor()) {
-                    self.navigate(url);
+                    if behind {
+                        self.open_behind(url);
+                    } else {
+                        self.navigate(url);
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {

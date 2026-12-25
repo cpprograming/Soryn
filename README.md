@@ -63,6 +63,28 @@ WebView2 nötig (bei Windows 11 dabei). Ohne Videofenster bauen:
 wird die Web-Ansicht entfernt. Beim Zurückholen lädt sie an derselben Stelle
 neu (Kommentar-Position und Eingaben gehen dabei verloren).
 
+## Tabs
+
+| Taste | Wirkung |
+|---|---|
+| `Strg+T` / `+` oben rechts | neuer Tab |
+| `Strg+W` | Tab schließen |
+| `Tab` / Zahl oben rechts | Liste aller Tabs: tippen zum Suchen, `Enter`, `Entf` schließt |
+| `Strg+Tab`, `Strg+1`…`9` | wechseln |
+| `Strg+Klick` / mittlere Maustaste | Link in neuem Tab |
+
+Nur der sichtbare Tab hat eine geladene Seite. Beim Zurückkehren wird sie neu
+geladen und an die alte Lesestelle gescrollt. Die Tabs bleiben über einen
+Neustart erhalten (`tabs.txt` im Soryn-Ordner, mit Adressen im Klartext).
+
+## Foto und Drucken
+
+`Strg+S` oder `foto` speichert den sichtbaren Teil, `foto ganz` die ganze Seite
+(PNG im Bilder-Ordner). `Strg+P`, dann `Enter`, druckt auf den Standarddrucker
+(Linux/macOS über `lp`; Windows öffnet das PDF im PDF-Programm).
+`drucken datei.pdf` speichert stattdessen ein PDF. Gedruckte Seiten sind Bilder,
+der Text darin ist nicht markierbar.
+
 ## Lesezeichen und Umzug von anderen Browsern
 
 `Strg+D` merkt die offene Seite, `lz` zeigt alle. `lz import DATEI` und

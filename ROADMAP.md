@@ -129,11 +129,12 @@ in der Cloud-Testumgebung mit einer Ersatzseite 441 MB → 44 MB.
 messen; Sparmodus der Web-Ansicht; Anmeldung prüfen.
 
 ## Reihenfolge ab jetzt
-1. Import und Export von Lesezeichen und Passwörtern.
-2. Sehr viele Tabs: nur der sichtbare belegt viel Speicher, schlafende merken
+1. ✔ Import und Export von Lesezeichen und Passwörtern.
+2. ✔ Sehr viele Tabs: nur der sichtbare belegt viel Speicher, schlafende merken
    sich Adresse, Titel und Scrollposition; übersichtliche Liste mit Suche,
    kinderleicht zu bedienen.
-3. JavaScript, danach ehrlicher Vergleich mit Chrome.
+3. JavaScript, danach ehrlicher Vergleich mit Chrome. Erst damit können
+   Webseiten Webcam und Mikrofon benutzen (mit Erlaubnisfrage).
 4. Viel später: Chrome-Erweiterungen (ohne Chrome), erst einfache, dann die
    beliebtesten. Alle werden nicht laufen.
 

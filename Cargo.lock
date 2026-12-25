@@ -3537,6 +3537,7 @@ dependencies = [
  "arboard",
  "argon2",
  "chacha20poly1305",
+ "flate2",
  "getrandom 0.3.4",
  "hayro",
  "image",
