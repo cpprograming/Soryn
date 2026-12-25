@@ -2217,6 +2217,7 @@ name = "noryx"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "html5ever",
  "rquickjs",
  "taffy",
 ]
