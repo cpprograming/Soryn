@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use url::Url;
 
 /// Mehr liest Soryn nicht ein, damit eine Seite den Speicher nicht sprengt.
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Von HTML wird weniger gelesen als von PDF-Dateien.
+const MAX_TEXT: usize = 8 * 1024 * 1024;
 const MAX_SHEETS: usize = 32;
 const MAX_IMAGES: usize = 100;
 const MAX_PIXELS: usize = 16_000_000;
@@ -31,6 +33,8 @@ const START_PAGE: &str = "<title>Soryn</title>
 pub struct Loaded {
     pub url: Url,
     pub page: Page,
+    /// Bei PDF-Dateien der Dateiinhalt; `page` ist dann leer.
+    pub pdf: Option<Vec<u8>>,
     /// Wie viele Dateien der Blocker nicht geladen hat.
     pub blocked: usize,
 }
@@ -81,6 +85,16 @@ pub fn download(url: &Url) -> Result<Vec<u8>, String> {
 /// `blocker` ist `None`, wenn das Blockieren ausgeschaltet ist.
 pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
     let (url, bytes) = read(url)?;
+    if bytes.starts_with(b"%PDF-") {
+        return Ok(Loaded {
+            url,
+            page: Page::parse(""),
+            pdf: Some(bytes),
+            blocked: 0,
+        });
+    }
+    let mut bytes = bytes;
+    bytes.truncate(MAX_TEXT);
     let dom = noryx::html::parse(&decode(bytes));
 
     let sheets: Vec<String> = dom
@@ -139,7 +153,12 @@ pub fn load(url: &Url, blocker: Option<&Blocker>) -> Result<Loaded, String> {
         page.sheet.add(&css, true, None);
     }
     let blocked = blocked.into_inner();
-    Ok(Loaded { url, page, blocked })
+    Ok(Loaded {
+        url,
+        page,
+        pdf: None,
+        blocked,
+    })
 }
 
 /// Liest eine Adresse und liefert auch die Adresse nach Weiterleitungen.

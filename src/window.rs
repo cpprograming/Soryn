@@ -315,6 +315,8 @@ impl App {
                 }
             },
             Key::Named(NamedKey::Space) => self.browser.input = Some(String::new()),
+            Key::Character("+") => self.browser.zoom(1.2),
+            Key::Character("-") => self.browser.zoom(1.0 / 1.2),
             Key::Named(NamedKey::ArrowLeft) if self.modifiers.alt_key() => self.step(Step::Back),
             Key::Named(NamedKey::ArrowRight) if self.modifiers.alt_key() => {
                 self.step(Step::Forward)

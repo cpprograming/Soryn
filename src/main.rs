@@ -4,6 +4,7 @@ mod browser;
 mod filter;
 mod load;
 mod passwords;
+mod pdf;
 mod trail;
 mod vault;
 mod window;

@@ -1,6 +1,7 @@
 //! Zustand und Darstellung des Browsers, unabhängig vom Fenstersystem.
 
 use crate::load::{self, Loaded};
+use crate::pdf::PdfView;
 use crate::trail::{Step, Trail};
 use noryx::layout::Rect;
 use noryx::{Canvas, DisplayList, Fonts, Page};
@@ -26,6 +27,7 @@ pub struct Browser {
     pub message: Option<String>,
     /// Eigene Übersichtsseite (Passwörter); die Adresse bleibt dahinter.
     pub internal: bool,
+    pub pdf: Option<PdfView>,
     pub loading: bool,
     /// Vom Blocker nicht geladene Dateien dieser Seite.
     blocked: usize,
@@ -46,6 +48,7 @@ impl Browser {
             secret: false,
             message: None,
             internal: false,
+            pdf: None,
             loading: false,
             blocked: 0,
             blocking: true,
@@ -55,6 +58,13 @@ impl Browser {
     pub fn show(&mut self, loaded: Loaded) {
         self.url = loaded.url;
         self.page = loaded.page;
+        self.pdf = None;
+        if let Some(data) = loaded.pdf {
+            match PdfView::open(data) {
+                Ok(view) => self.pdf = Some(view),
+                Err(message) => self.page = Page::parse(&load::error_page(&message)),
+            }
+        }
         self.internal = false;
         self.message = None;
         self.blocked = loaded.blocked;
@@ -67,6 +77,7 @@ impl Browser {
     pub fn show_internal(&mut self, html: &str) {
         self.page = Page::parse(html);
         self.internal = true;
+        self.pdf = None;
         self.list = None;
         self.scroll = 0.0;
         self.blocked = 0;
@@ -76,16 +87,21 @@ impl Browser {
         self.show(Loaded {
             url,
             page: Page::parse(&load::error_page(message)),
+            pdf: None,
             blocked: 0,
         });
     }
 
     pub fn page_title(&self) -> Option<String> {
+        if self.pdf.is_some() {
+            let name = self.url.path_segments()?.next_back()?;
+            return Some(name.to_string());
+        }
         self.page.title()
     }
 
     pub fn title(&self) -> String {
-        match self.page.title() {
+        match self.page_title() {
             Some(title) => format!("{title} – Soryn"),
             None => "Soryn".into(),
         }
@@ -93,11 +109,28 @@ impl Browser {
 
     /// Berechnet sofort die ganze Seite (für faire Vergleichsmessungen).
     pub fn layout_all(&mut self, width: f32) {
-        self.list = Some((width, self.page.layout(width, &self.fonts)));
+        if self.pdf.is_none() {
+            self.list = Some((width, self.page.layout(width, &self.fonts)));
+        }
+    }
+
+    /// Vergrößert oder verkleinert ein PDF.
+    pub fn zoom(&mut self, factor: f32) {
+        if let Some(pdf) = &mut self.pdf {
+            let zoom = (pdf.zoom * factor).clamp(0.4, 3.0);
+            self.scroll *= zoom / pdf.zoom;
+            pdf.zoom = zoom;
+            self.list = None;
+        }
     }
 
     /// Stellt sicher, dass die Seite mindestens bis `bottom` berechnet ist.
     fn layout(&mut self, width: f32, bottom: f32) -> &DisplayList {
+        if let Some(pdf) = &mut self.pdf {
+            // Nur die Seiten am Bildschirm berechnen.
+            let list = pdf.layout(width, self.scroll, bottom);
+            self.list = Some((width, list));
+        }
         let enough = self
             .list
             .as_ref()
@@ -163,6 +196,11 @@ impl Browser {
         if input.is_empty() {
             return None;
         }
+        // In einem PDF springt eine Zahl zur Seite.
+        if let (Ok(number), Some(pdf)) = (input.parse::<usize>(), &self.pdf) {
+            self.scroll = pdf.scroll_to(number, width);
+            return None;
+        }
         if let Ok(number) = input.parse::<usize>() {
             let mut hints = self.hints(width, height);
             if (1..=hints.len()).contains(&number) {
@@ -190,6 +228,10 @@ impl Browser {
         };
         canvas.text(&self.fonts, "←", 12.0, 26.0, 20.0, false, back);
         let note = match (self.blocking, self.blocked) {
+            _ if self.pdf.is_some() => self
+                .pdf
+                .as_ref()
+                .map_or_else(String::new, |p| p.position(width, self.scroll)),
             (false, _) => "Blocker aus".to_string(),
             (true, 0) => String::new(),
             (true, n) => format!("{n} blockiert"),

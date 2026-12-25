@@ -116,6 +116,9 @@ Master-Passworts getestet sind. Automatisches Ausfüllen erst mit Formularen.
 
 ### 4c. PDF-Reader
 PDFs direkt in Soryn lesen, Seite für Seite berechnet, mit geringem Speicher.
+**Erste Fassung gebaut** (Bibliothek `hayro`): 20-seitige Test-PDF in 36 ms bei
+21 MB. Das Programm wuchs dadurch von 8 auf 17 MB. Offen: Suchen, Markieren,
+Drucken, verschlüsselte Dateien.
 
 ### 4d. YouTube
 Noryx kann keine Videos abspielen und hat noch kein JavaScript. Der Weg

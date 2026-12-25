@@ -47,6 +47,12 @@ Die Einträge liegen verschlüsselt (Argon2id, XChaCha20-Poly1305) in
 Schlüsseldatei) sind sie verloren.** Der Code wurde noch nicht von Dritten
 geprüft. Gegen Schadprogramme auf deinem Rechner hilft keine Verschlüsselung.
 
+## PDF
+
+PDF-Dateien öffnen sich wie Webseiten (Datei oder Adresse). `+`/`-` vergrößert,
+Leertaste und eine Zahl springt zur Seite. Text markieren, suchen, Formulare
+und verschlüsselte Dateien gehen noch nicht.
+
 ## Werbeblocker
 
 Ein paar Regeln sind eingebaut. Die großen offenen Listen EasyList und
