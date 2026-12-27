@@ -96,9 +96,9 @@ Geht **noch nicht**: Module, `document.cookie`, WebSockets, neue Bilder per Skri
 Web-Standard. Viele große Webseiten funktionieren deshalb noch nicht.
 
 `js aus` schaltet es ab, `js an` wieder ein. Grenzen je Aufruf: 2 Sekunden und
-64 MB. **Skripte laufen noch nicht in einem abgeschotteten Prozess.** Vor einer
-Seite mit Skripten sperrt Soryn deshalb den Passwort-Tresor; für sensible
-Anmeldungen ist Soryn trotzdem noch nicht geeignet.
+64 MB. Skripte laufen in einem eigenen Prozess. Vor einer Seite mit Skripten
+sperrt Soryn den Passwort-Tresor. Für sensible Anmeldungen ist Soryn
+noch nicht geeignet.
 
 ## Eingabefelder und Anmelden
 
@@ -120,8 +120,8 @@ Die Seite erscheint, sobald HTML und Stylesheets da sind; Skripte werden
 danach geholt und gestartet.
 
 Bilder werden erst geholt, wenn man in ihre Nähe blättert, und wieder
-verworfen, wenn sie weit weg sind. Der Text erscheint sofort. Beim
-Zurückblättern lädt Soryn sie erneut (noch kein Zwischenspeicher).
+aus dem Arbeitsspeicher entfernt, wenn sie weit weg sind. Beim
+Zurückblättern nutzt Soryn den Festplatten-Cache, soweit verfügbar.
 
 ## Zwischenspeicher
 
@@ -137,7 +137,9 @@ JavaScript läuft in einem eigenen Prozess (rund 11 MB). Er bekommt nur eine
 Kopie der Seite; Passwort-Tresor und Cookies sind nicht in seinem Speicher,
 und der Browser prüft alles, was er zurückschickt. Unter **Linux** kann er
 außerdem weder Dateien öffnen noch ins Netz oder Programme starten (seccomp).
-Unter Windows und macOS gibt es bisher nur die Trennung der Prozesse.
+Unter **Windows** soll ein AppContainer den Skriptprozess ohne
+zusätzliche Berechtigungen ausführen. Unter **macOS** gibt es bisher nur die
+Prozesstrennung.
 
 ## Tabs
 
@@ -200,6 +202,7 @@ Der Plan steht in [ROADMAP.md](ROADMAP.md).
 
 ## Stand
 
-Früh in der Entwicklung. Externe Stylesheets, Bilder, Tabellen und einfaches
-Flexbox gehen. JavaScript, Formulare, Grid, Floats, SVG und Cookies fehlen noch.
-Nicht für sensible Anmeldungen benutzen.
+Früh in der Entwicklung. Externe Stylesheets, Bilder, Tabellen, einfaches
+Flexbox und grundlegendes Grid-Layout werden unterstützt. JavaScript und
+Formulare sind teilweise umgesetzt, Cookies gelten für die laufende Sitzung.
+Floats und SVG werden noch nicht vollständig unterstützt.
