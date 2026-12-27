@@ -5,6 +5,10 @@ pub const LINES: &[(&str, &str)] = &[
         "Leertaste",
         "Feld öffnen: Adresse, Suche, Tab, Lesezeichen, Gelesenes, Befehl",
     ),
+    (
+        "Rechte Maustaste",
+        "Rad: halten, ziehen, loslassen (oder loslassen und klicken)",
+    ),
     ("Zahl + Enter", "Link mit dieser Nummer öffnen"),
     (
         "Pfeile im Feld",

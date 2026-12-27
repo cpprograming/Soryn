@@ -14,6 +14,7 @@ use crate::passwords::Passwords;
 use crate::tabs::Tabs;
 use crate::trail::{Step, Trail};
 use crate::vault::Cost;
+use crate::wheel::{Way, Wheel};
 use crate::youtube;
 use noryx::dom::ScriptSource;
 use noryx::js::{Request, Response};
@@ -361,6 +362,78 @@ impl App {
         self.browser.tabs.add(Trail::default());
         self.show_tab();
         self.browser.input = Some(String::new());
+    }
+
+    fn open_wheel(&mut self) {
+        let (width, height, _) = self.size();
+        let (x, y) = self.mouse;
+        // Nicht über der Leiste, der Tab-Liste oder einer Passwortfrage.
+        if y < BAR || self.browser.secret || self.browser.picker.is_some() {
+            return;
+        }
+        let link = self
+            .browser
+            .link_at(x, y, width.floor())
+            .and_then(|h| h.url);
+        self.close_field();
+        self.browser.help = false;
+        self.browser.wheel = Some(Wheel::new((x, y), link, (0.0, BAR, width, height)));
+        self.redraw();
+    }
+
+    /// Rechte Taste losgelassen: gezogen heißt gewählt, sonst bleibt das Rad.
+    fn release_wheel(&mut self) {
+        let (x, y) = self.mouse;
+        let Some(wheel) = &mut self.browser.wheel else {
+            return;
+        };
+        if wheel.stays {
+            return;
+        }
+        match wheel.dragged(x, y) {
+            Some(way) => self.use_wheel(Some(way)),
+            None => wheel.stays = true,
+        }
+    }
+
+    /// Schließt das Rad und tut, was gewählt wurde.
+    fn use_wheel(&mut self, way: Option<Way>) {
+        let Some(wheel) = self.browser.wheel.take() else {
+            return;
+        };
+        match (way, wheel.link) {
+            (None, _) => {}
+            (Some(Way::Left), _) => self.step(Step::Back),
+            (Some(Way::Right), None) => self.step(Step::Forward),
+            (Some(Way::Up), None) => self.open_picker(),
+            (Some(Way::Down), None) => self.browser.input = Some(String::new()),
+            (Some(Way::Up), Some(url)) => self.open_behind(url),
+            (Some(Way::Right), Some(url)) => self.keep_for_later(&url),
+            (Some(Way::Down), Some(url)) => self.copy_link(&url),
+        }
+        self.redraw();
+    }
+
+    fn keep_for_later(&mut self, url: &Url) {
+        let entry = (url.to_string(), crate::tabs::address(url).to_string());
+        let kept = filter::data_directory().map(|folder| later::add(&folder, vec![entry]));
+        self.browser.message = Some(match kept {
+            Some(Ok(())) => "Unter „später“ gemerkt.".into(),
+            _ => "Nicht gespeichert.".into(),
+        });
+    }
+
+    fn copy_link(&mut self, url: &Url) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        let clipboard = self.clipboard.as_mut();
+        let copied = clipboard.is_some_and(|c| c.set_text(url.as_str()).is_ok());
+        self.browser.message = Some(if copied {
+            "Link kopiert.".into()
+        } else {
+            "Keine Zwischenablage verfügbar.".into()
+        });
     }
 
     /// Ein Tab im Hintergrund lädt erst, wenn man ihn ansieht.
@@ -1118,6 +1191,7 @@ impl ApplicationHandler<Message> for App {
             return;
         }
         self.pending = None;
+        self.browser.wheel = None;
         let loaded_new = done.visit && done.result.is_ok();
         if done.visit {
             let url = done.result.as_ref().map_or(&done.url, |l| &l.url);
@@ -1161,7 +1235,10 @@ impl ApplicationHandler<Message> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.browser.wheel = None;
+                self.redraw();
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     self.error = Some(error.to_string());
@@ -1173,6 +1250,7 @@ impl ApplicationHandler<Message> for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => {
+                self.browser.wheel = None;
                 let scale = self.size().2;
                 if self.browser.picker.is_some() {
                     // Die Liste folgt der Auswahl.
@@ -1198,6 +1276,12 @@ impl ApplicationHandler<Message> for App {
                 let (width, _, scale) = self.size();
                 self.mouse = (position.x as f32 / scale, position.y as f32 / scale);
                 let (x, y) = self.mouse;
+                if let Some(wheel) = &mut self.browser.wheel {
+                    if wheel.moved(x, y) {
+                        self.redraw();
+                    }
+                    return;
+                }
                 let link = self.browser.link_at(x, y, width.floor()).is_some();
                 if let Some(screen) = &self.screen {
                     screen.window.set_cursor(if link {
@@ -1208,6 +1292,16 @@ impl ApplicationHandler<Message> for App {
                 }
             }
             WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => match state {
+                ElementState::Pressed if self.browser.wheel.is_none() => self.open_wheel(),
+                // Nochmal rechts schließt ein stehendes Rad.
+                ElementState::Pressed => self.use_wheel(None),
+                ElementState::Released => self.release_wheel(),
+            },
+            WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: button @ (MouseButton::Left | MouseButton::Middle),
                 ..
@@ -1216,6 +1310,11 @@ impl ApplicationHandler<Message> for App {
                 let (x, y) = self.mouse;
                 let behind = button == MouseButton::Middle || self.modifiers.control_key();
                 self.browser.help = false;
+                if let Some(wheel) = &self.browser.wheel {
+                    let way = wheel.at(x, y);
+                    self.use_wheel(way);
+                    return;
+                }
                 if let Some(index) = self.browser.suggestion_at(y) {
                     self.choose(index);
                     self.suggest();
@@ -1261,6 +1360,11 @@ impl ApplicationHandler<Message> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let escape = event.logical_key == Key::Named(NamedKey::Escape);
+                if self.browser.wheel.take().is_some() && escape {
+                    self.redraw();
+                    return;
+                }
                 let space = event.logical_key == Key::Named(NamedKey::Space);
                 let empty = self
                     .browser

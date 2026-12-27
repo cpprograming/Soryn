@@ -23,6 +23,17 @@ das Paket `libxkbcommon-x11-0`. Unter Windows und macOS braucht Rust die
 **Eine Taste:** Die **Leertaste** öffnet das Feld. Tippe eine Adresse, eine
 Suche (DuckDuckGo) oder die Zahl eines Links, dann Enter.
 
+**Eine Maustaste:** Die **rechte** öffnet an der Stelle ein Rad. Halten, in
+eine Richtung ziehen, loslassen. Wer nicht ziehen mag, lässt gleich los und
+klickt.
+
+| Gezogen nach | Auf der Seite | Über einem Link |
+| --- | --- | --- |
+| links | Zurück | Zurück |
+| oben | Alle Tabs | Neuer Tab |
+| rechts | Vor | Für später |
+| unten | Suchen | Link kopieren |
+
 | Bei offenem Feld | Taste |
 | --- | --- |
 | In der Spur zurück / vor | Pfeil links / rechts |

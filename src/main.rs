@@ -18,6 +18,7 @@ mod pdf;
 mod tabs;
 mod trail;
 mod vault;
+mod wheel;
 mod window;
 mod worker;
 mod youtube;

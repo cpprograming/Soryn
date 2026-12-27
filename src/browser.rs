@@ -7,6 +7,7 @@ use crate::load::{self, Loaded, Post};
 use crate::pdf::PdfView;
 use crate::tabs::{self, Tabs};
 use crate::trail::Step;
+use crate::wheel::Wheel;
 use crate::worker::Remote;
 use noryx::dom::NodeId;
 use noryx::forms::Control;
@@ -75,6 +76,8 @@ pub struct Browser {
     pub suggestions: Vec<Suggestion>,
     pub choice: Option<usize>,
     pub help: bool,
+    /// Das offene Rad der rechten Maustaste.
+    pub wheel: Option<Wheel>,
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
     pub input: Option<String>,
     /// Frage im Feld (z. B. nach dem Master-Passwort).
@@ -113,6 +116,7 @@ impl Browser {
             suggestions: Vec::new(),
             choice: None,
             help: false,
+            wheel: None,
             input: None,
             prompt: None,
             secret: false,
@@ -828,6 +832,9 @@ impl Browser {
             self.draw_suggestions(canvas);
         } else if self.input.is_some() && !self.secret {
             self.draw_overlay(canvas);
+        }
+        if let Some(wheel) = &self.wheel {
+            wheel.draw(canvas, &self.fonts);
         }
     }
 
