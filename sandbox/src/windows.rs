@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    WaitForSingleObject, DETACHED_PROCESS, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
@@ -206,9 +206,25 @@ pub fn spawn(program: &Path, args: &[&str]) -> Result<Confined> {
         command.push_str(arg);
     }
     let mut command = wide(command);
-    // Nur das Systemverzeichnis; nichts aus unserer Umgebung.
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let mut environment = wide(format!("SystemRoot={root}"));
+    // Windows benötigt diese Einträge beim Start eines AppContainers und
+    // leitet die Profil- und Temp-Pfade auf den Container um.
+    let mut environment = Vec::new();
+    for name in [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemDrive",
+        "SystemRoot",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            let mut entry = std::ffi::OsString::from(name);
+            entry.push("=");
+            entry.push(value);
+            environment.extend(wide(entry));
+        }
+    }
     environment.push(0);
 
     let mut size = 0;
@@ -256,13 +272,14 @@ pub fn spawn(program: &Path, args: &[&str]) -> Result<Confined> {
         startup.StartupInfo.hStdOutput = handles[1];
         startup.lpAttributeList = list;
         let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+        // Die Pipes bleiben verbunden, der AppContainer braucht keine Konsole.
         check(CreateProcessW(
             wide(program).as_ptr(),
             command.as_mut_ptr(),
             null(),
             null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             null(),
             &startup.StartupInfo,
