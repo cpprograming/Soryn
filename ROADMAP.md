@@ -62,7 +62,7 @@ Die PyPI-Linkliste sank von 149 auf 77 MB und liegt noch über dem Ziel.
 
 - **Leertaste** öffnet ein Feld für alles: Adresse, Suche oder die **Nummer**
   eines Links. Zahlen statt Buchstaben, damit nichts mit Adressen verwechselt wird.
-- **Keine Tabs, sondern eine Spur:** Jede besuchte Seite ist eine Station, ein
+- **Eine Spur pro Tab:** Jede besuchte Seite ist eine Station, ein
   Abzweig bildet einen Ast. Bei offenem Feld führen die Pfeile hindurch.
   Stationen speichern nur Adresse und Titel.
 - Maus und Touchpad funktionieren wie gewohnt.
@@ -155,8 +155,9 @@ mit `bench/js.html` unter Linux: Rechenschleife 132 ms (Chromium 159: 30–39 ms
 2000 Listeneinträge 5 ms (Chromium 2–6 ms). Seite mit Skript: rund 1,5 MB mehr
 Speicher. Eingabefelder, Formulare (GET und POST) und
 Sitzungs-Cookies gebaut. `fetch` und `XMLHttpRequest` mit Herkunftsregeln
-gebaut. Skripte laufen inzwischen in einem eigenen Prozess (unter Linux abgesperrt).
-Offen: Abschottung unter Windows und macOS, weitere Schnittstellen.
+gebaut. Skripte laufen in einem eigenen Prozess. Unter Linux schränkt seccomp
+den Prozess ein. Für Windows ist ein AppContainer implementiert.
+Offen: Abschottung unter macOS, weitere Schnittstellen.
 
 ### 7. Grid, weitere Schriften, Video und Barrierefreiheit
 Grid: erste Fassung gebaut (Spalten, benannte Bereiche, `grid-column`;
