@@ -226,10 +226,38 @@ fn read_reply(frame: &[u8]) -> Option<Reply> {
     })
 }
 
+/// Ein Faden schreibt, einer liest. Gelesen wird nur so viel, wie auch
+/// abgeholt wird: Höchstens zwei Antworten liegen im Speicher.
+fn connect(
+    mut input: impl Write + Send + 'static,
+    mut output: impl Read + Send + 'static,
+) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
+    let (orders, waiting) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for frame in waiting {
+            if send(&mut input, &frame).is_err() {
+                break;
+            }
+        }
+    });
+    let (sender, replies) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        while let Some(frame) = receive(&mut output) {
+            if sender.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    (orders, replies)
+}
+
 /// Die Skripte einer Seite, vom Browser aus gesehen.
 pub struct Remote {
-    input: Box<dyn Write + Send>,
+    /// Aufträge an den Faden, der sie schreibt: ein Prozess, der nicht liest,
+    /// darf den Browser nicht festhalten.
+    orders: mpsc::Sender<Vec<u8>>,
     replies: mpsc::Receiver<Vec<u8>>,
+    patience: Duration,
     /// Stand des Baums, den der Skript-Prozess kennt.
     known: u64,
     next: Option<Instant>,
@@ -256,18 +284,11 @@ impl Remote {
             let child = soryn_sandbox::spawn(&program, &["--skript-prozess"]).map_err(fail)?;
             (child.process, child.input, child.output)
         };
-        let (sender, replies) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut output = output;
-            while let Some(frame) = receive(&mut output) {
-                if sender.send(frame).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut remote = Remote {
-            input: Box::new(input),
+        let (orders, replies) = connect(input, output);
+        let remote = Remote {
+            orders,
             replies,
+            patience: PATIENCE,
             known: 0,
             next: None,
             dead: false,
@@ -276,7 +297,10 @@ impl Remote {
         };
         let mut start = Writer::default();
         start.text(url);
-        send(&mut remote.input, &start.0).map_err(fail)?;
+        remote
+            .orders
+            .send(start.0)
+            .map_err(|_| fail(std::io::ErrorKind::BrokenPipe.into()))?;
         Ok(remote)
     }
 
@@ -294,9 +318,13 @@ impl Remote {
         drop(data);
         frame.byte(kind);
         frame.0.extend(arguments.0);
-        let reply = send(&mut self.input, &frame.0)
-            .ok()
-            .and_then(|()| self.replies.recv_timeout(PATIENCE).ok())
+        // Liegt schon etwas da, hat der Prozess ungefragt geschickt.
+        let quiet = self.replies.try_recv().is_err();
+        let reply = quiet
+            .then(|| self.orders.send(frame.0).ok())
+            .flatten()
+            // Die Geduld gilt für Senden und Antworten zusammen.
+            .and_then(|()| self.replies.recv_timeout(self.patience).ok())
             .and_then(|frame| read_reply(&frame));
         let Some(mut reply) = reply else {
             self.stop();
@@ -412,4 +440,56 @@ pub fn run_process() -> Result<(), String> {
     soryn_sandbox::lock_down()?;
     serve(std::io::stdin().lock(), std::io::stdout().lock());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn remote(input: impl Write + Send + 'static, output: impl Read + Send + 'static) -> Remote {
+        let (orders, replies) = connect(input, output);
+        Remote {
+            orders,
+            replies,
+            patience: Duration::from_millis(300),
+            known: 0,
+            next: None,
+            dead: false,
+        }
+    }
+
+    #[test]
+    fn a_process_that_does_not_read_cannot_hold_the_browser() {
+        // Offene Leitungen, aber niemand liest oder antwortet.
+        let (_unread, input) = std::io::pipe().unwrap();
+        let (output, _silent) = std::io::pipe().unwrap();
+        let mut remote = remote(input, output);
+        let started = Instant::now();
+        let large = "x".repeat(4 * 1024 * 1024);
+        let effects = remote.run(&mut Page::parse(""), &[large]);
+        assert!(effects.alert.is_some() && remote.dead);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_process_that_floods_is_not_read_without_end() {
+        let (_unread, input) = std::io::pipe().unwrap();
+        let (output, mut flood) = std::io::pipe().unwrap();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = sent.clone();
+        std::thread::spawn(move || {
+            let frame = vec![0; 1024 * 1024];
+            while count.load(Ordering::SeqCst) < 100 && send(&mut flood, &frame).is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let mut remote = remote(input, output);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(sent.load(Ordering::SeqCst) <= 2);
+        // Ungefragt Geschicktes gilt als Fehler.
+        let effects = remote.run(&mut Page::parse(""), &[]);
+        assert!(effects.alert.is_some() && remote.dead);
+    }
 }
