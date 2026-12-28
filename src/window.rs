@@ -861,7 +861,7 @@ impl App {
     }
 
     fn draw(&mut self) -> Result<(), softbuffer::SoftBufferError> {
-        let (width, height, scale) = self.size();
+        let scale = self.size().2;
         let Some(screen) = &mut self.screen else {
             return Ok(());
         };
@@ -874,29 +874,12 @@ impl App {
         };
         screen.surface.resize(w, h)?;
         let mut buffer = screen.surface.buffer_mut()?;
-        let (lw, lh) = (width as usize, height as usize);
-        if scale == 1.0 && lw * lh == buffer.len() {
-            self.browser.draw(&mut noryx::Canvas {
-                pixels: &mut buffer,
-                width: lw,
-                height: lh,
-            });
-        } else {
-            // Hochauflösende Bildschirme: vorerst hochskalieren.
-            let mut pixels = vec![0u32; lw * lh];
-            self.browser.draw(&mut noryx::Canvas {
-                pixels: &mut pixels,
-                width: lw,
-                height: lh,
-            });
-            for (y, row) in buffer.chunks_mut(w.get() as usize).enumerate() {
-                let sy = ((y as f32 / scale) as usize).min(lh - 1);
-                for (x, pixel) in row.iter_mut().enumerate() {
-                    let sx = ((x as f32 / scale) as usize).min(lw - 1);
-                    *pixel = pixels[sy * lw + sx];
-                }
-            }
-        }
+        self.browser.draw(&mut noryx::Canvas {
+            pixels: &mut buffer,
+            width: w.get() as usize,
+            height: h.get() as usize,
+            scale,
+        });
         buffer.present()
     }
 

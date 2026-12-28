@@ -81,6 +81,7 @@ fn screenshot(file: &str, address: &str, all: bool) -> Result<(), String> {
     }
     let mut pixels = vec![0u32; WIDTH * HEIGHT];
     browser.draw(&mut noryx::Canvas {
+        scale: 1.0,
         pixels: &mut pixels,
         width: WIDTH,
         height: HEIGHT,

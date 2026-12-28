@@ -108,7 +108,7 @@ impl Browser {
             page_number: 0,
             requests: Vec::new(),
             shown: std::time::Instant::now(),
-            fonts: Fonts::new(),
+            fonts: Fonts::with_system(),
             url: Url::parse("about:start").expect("feste Adresse"),
             page: Page::parse(""),
             list: None,
@@ -614,6 +614,7 @@ impl Browser {
         let height = list.height.min(max).max(1.0) as usize;
         let mut pixels = vec![0; width * height];
         let mut canvas = Canvas {
+            scale: 1.0,
             pixels: &mut pixels,
             width,
             height,
@@ -773,10 +774,10 @@ impl Browser {
 
     /// Zeichnet in logischer Größe; `canvas` ist `width` x `height` groß.
     pub fn draw(&mut self, canvas: &mut Canvas) {
-        let width = canvas.width as f32;
-        let height = canvas.height as f32;
+        let (width, height) = canvas.size();
         self.view_height = (height - BAR).max(1.0);
-        self.layout(width, self.scroll + height);
+        // Gerechnet wird in ganzen Punkten, wie beim Klicken.
+        self.layout(width.floor(), self.scroll + height);
         let (_, list) = self.list.as_ref().expect("gerade berechnet");
         canvas.page(list, &self.fonts, self.scroll, BAR);
 
@@ -852,7 +853,7 @@ impl Browser {
     }
 
     fn draw_help(&self, canvas: &mut Canvas) {
-        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let (width, height) = canvas.size();
         let area = Rect {
             x: 0.0,
             y: BAR,
@@ -868,7 +869,7 @@ impl Browser {
     }
 
     fn draw_suggestions(&self, canvas: &mut Canvas) {
-        let width = canvas.width as f32;
+        let width = canvas.size().0;
         let rect = |x, y, w, h| Rect { x, y, w, h };
         for (row, suggestion) in self.suggestions.iter().enumerate() {
             let y = BAR + row as f32 * ROW;
@@ -925,7 +926,7 @@ impl Browser {
     }
 
     fn draw_picker(&mut self, canvas: &mut Canvas) {
-        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let (width, height) = canvas.size();
         let rect = |x, y, w, h| Rect { x, y, w, h };
         canvas.fill(rect(0.0, BAR, width, height - BAR), 0x26262c);
         let (first, found) = self.picker_rows(height);
@@ -984,7 +985,7 @@ impl Browser {
 
     /// Nummern an den Links und rechts die Spur.
     fn draw_overlay(&mut self, canvas: &mut Canvas) {
-        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let (width, height) = canvas.size();
         let typed = self.input.as_deref().unwrap_or("").to_string();
         for (i, (link, _)) in self.hints(width, height).iter().enumerate() {
             let label = (i + 1).to_string();

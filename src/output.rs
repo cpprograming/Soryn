@@ -60,6 +60,7 @@ pub fn screenshot(
     } else {
         let mut pixels = vec![0; width * height];
         browser.draw(&mut Canvas {
+            scale: 1.0,
             pixels: &mut pixels,
             width,
             height,
@@ -160,6 +161,7 @@ pub fn print_document(browser: &mut Browser) -> Result<Vec<u8>, String> {
             let end = page_end(&list, start, body);
             let mut pixels = vec![0; width * height];
             let mut canvas = Canvas {
+                scale: 1.0,
                 pixels: &mut pixels,
                 width,
                 height,
