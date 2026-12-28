@@ -352,6 +352,19 @@ fn small_jpeg(bytes: &[u8]) -> Option<image::DynamicImage> {
     }
 }
 
+/// Von dem freien Platz für Bildpunkte etwas nehmen.
+fn charge(budget: &AtomicUsize, size: usize) -> Option<()> {
+    let take = |left: usize| left.checked_sub(size);
+    let taken = budget.fetch_update(Ordering::Relaxed, Ordering::Relaxed, take);
+    taken.ok().map(|_| ())
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(1000)];
+    let text = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
+    text.trim_ascii_start().starts_with(b"<") && start.windows(4).any(|w| w == b"<svg")
+}
+
 pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
     // Immer nur eines auf einmal: sonst wächst die Spitze mit jedem Kern.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -359,6 +372,11 @@ pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
     // Ist nichts mehr frei, lohnt das Entpacken nicht.
     if budget.load(Ordering::Relaxed) == 0 {
         return None;
+    }
+    if is_svg(bytes) {
+        let image = noryx::svg::render(std::str::from_utf8(bytes).ok()?, None)?;
+        charge(budget, image.width as usize * image.height as usize)?;
+        return Some(image);
     }
     let mut decoded = match small_jpeg(bytes) {
         Some(image) => image,
@@ -378,11 +396,7 @@ pub fn decode_image(bytes: &[u8], budget: &AtomicUsize) -> Option<Image> {
     }
     let (width, height) = (decoded.width(), decoded.height());
     let size = width as usize * height as usize;
-    budget
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-            left.checked_sub(size)
-        })
-        .ok()?;
+    charge(budget, size)?;
     let pixels = decoded
         .into_rgba8()
         .pixels()
