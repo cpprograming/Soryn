@@ -76,6 +76,8 @@ pub struct Browser {
     pub suggestions: Vec<Suggestion>,
     pub choice: Option<usize>,
     pub help: bool,
+    /// Höhe des sichtbaren Teils; ohne Fenster wie bei einem üblichen.
+    view_height: f32,
     /// Das offene Rad der rechten Maustaste.
     pub wheel: Option<Wheel>,
     /// Eingabe im Feld, solange es offen ist („Eine Taste“).
@@ -116,6 +118,7 @@ impl Browser {
             suggestions: Vec::new(),
             choice: None,
             help: false,
+            view_height: 720.0,
             wheel: None,
             input: None,
             prompt: None,
@@ -636,6 +639,7 @@ impl Browser {
     /// Berechnet sofort die ganze Seite (für faire Vergleichsmessungen).
     pub fn layout_all(&mut self, width: f32) {
         if self.pdf.is_none() {
+            self.fit_window();
             self.list = Some((width, self.page.layout(width, &self.fonts)));
         }
     }
@@ -650,12 +654,22 @@ impl Browser {
         }
     }
 
+    /// Die Seite rechnet `vh` mit der Höhe, die gerade zu sehen ist.
+    fn fit_window(&mut self) {
+        if self.page.view_height != self.view_height {
+            self.page.view_height = self.view_height;
+            self.list = None;
+        }
+    }
+
     /// Stellt sicher, dass die Seite mindestens bis `bottom` berechnet ist.
     fn layout(&mut self, width: f32, bottom: f32) -> &DisplayList {
         if let Some(pdf) = &mut self.pdf {
             // Nur die Seiten am Bildschirm berechnen.
             let list = pdf.layout(width, self.scroll, bottom);
             self.list = Some((width, list));
+        } else {
+            self.fit_window();
         }
         let enough = self
             .list
@@ -763,6 +777,7 @@ impl Browser {
     pub fn draw(&mut self, canvas: &mut Canvas) {
         let width = canvas.width as f32;
         let height = canvas.height as f32;
+        self.view_height = (height - BAR).max(1.0);
         self.layout(width, self.scroll + height);
         let (_, list) = self.list.as_ref().expect("gerade berechnet");
         canvas.page(list, &self.fonts, self.scroll, BAR);
