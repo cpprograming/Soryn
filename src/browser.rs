@@ -698,7 +698,8 @@ impl Browser {
         }
         let page_y = y - BAR + self.scroll;
         let list = self.layout(width, page_y);
-        let link = list.links.iter().find(|l| {
+        // Der spätere liegt obenauf.
+        let link = list.links.iter().rfind(|l| {
             let r = &l.rect;
             x >= r.x && x < r.x + r.w && page_y >= r.y && page_y < r.y + r.h
         })?;
