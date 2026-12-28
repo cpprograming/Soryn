@@ -123,6 +123,7 @@ impl PdfView {
             height: y,
             complete: true,
             background: 0x525659,
+            pinned: Vec::new(),
         }
     }
 

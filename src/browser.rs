@@ -208,8 +208,9 @@ impl Browser {
         // Geholt wird ab einer halben Fensterhöhe davor bis eine danach,
         // behalten etwas weiter, damit kurzes Zurückblättern nichts neu lädt.
         let near = |slot: &noryx::layout::Slot, before: f32, after: f32| {
-            slot.rect.y + slot.rect.h >= top - before * height
-                && slot.rect.y <= top + after * height
+            slot.pinned
+                || (slot.rect.y + slot.rect.h >= top - before * height
+                    && slot.rect.y <= top + after * height)
         };
         let keep: std::collections::HashSet<&str> = list
             .images
@@ -696,13 +697,9 @@ impl Browser {
         if y < BAR {
             return None;
         }
-        let page_y = y - BAR + self.scroll;
+        let (scroll, page_y) = (self.scroll, y - BAR + self.scroll);
         let list = self.layout(width, page_y);
-        // Der spätere liegt obenauf.
-        let link = list.links.iter().rfind(|l| {
-            let r = &l.rect;
-            x >= r.x && x < r.x + r.w && page_y >= r.y && page_y < r.y + r.h
-        })?;
+        let link = list.link_at(x, page_y, scroll)?;
         let (href, node) = (link.href.clone(), link.node);
         self.hit(&href, node)
     }
@@ -732,8 +729,8 @@ impl Browser {
         let (_, list) = self.list.as_ref().expect("gerade berechnet");
         let mut found = Vec::new();
         let mut previous = None;
-        for link in &list.links {
-            if link.rect.y + link.rect.h <= top || link.rect.y >= bottom {
+        for (rect, link) in list.links_at(top) {
+            if rect.y + rect.h <= top || rect.y >= bottom {
                 continue;
             }
             // Ein umgebrochener Link bekommt nur eine Nummer.
@@ -742,7 +739,7 @@ impl Browser {
                 continue;
             }
             previous = this;
-            found.push((link.rect, link.href.clone(), link.node));
+            found.push((rect, link.href.clone(), link.node));
         }
         found
             .into_iter()

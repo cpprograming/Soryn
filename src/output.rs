@@ -79,9 +79,12 @@ fn scaled(list: &DisplayList, factor: f32, shift: f32) -> DisplayList {
         w: r.w * factor,
         h: r.h * factor,
     };
+    // Gedruckt wird ohne Scrollen: Festgehaltenes steht, wo es anfangs steht.
+    let held = list.pinned.iter().flat_map(|p| &p.items);
     let items = list
         .items
         .iter()
+        .chain(held)
         .map(|item| match item {
             Item::Rect { rect, color } => Item::Rect {
                 rect: place(rect),
@@ -115,6 +118,7 @@ fn scaled(list: &DisplayList, factor: f32, shift: f32) -> DisplayList {
         height: (list.height + 2.0 * shift) * factor,
         complete: true,
         background: list.background,
+        pinned: Vec::new(),
     }
 }
 
