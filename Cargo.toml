@@ -2,49 +2,21 @@
 name = "soryn"
 version = "0.1.0"
 edition = "2021"
-description = "Schlanker Webbrowser auf Basis der Noryx-Engine"
+description = "Schlanker Chromium-Browser für Windows"
 publish = false
 default-run = "soryn"
 
-# Das YouTube-Fenster ist ein eigenes Programm, siehe src/bin.
-[[bin]]
-name = "soryn-video"
-path = "src/bin/soryn-video.rs"
-required-features = ["video"]
-
-[features]
-default = ["video"]
-# YouTube-Fenster. Unter Linux braucht das libwebkit2gtk-4.1-dev.
-video = ["dep:tao", "dep:wry"]
-
 [dependencies]
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-argon2 = { version = "0.5", features = ["zeroize"] }
-chacha20poly1305 = "0.10"
-flate2 = "1"
-getrandom = "0.3"
-hayro = "0.10"
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-noryx = { path = "../noryx" }
-png = "0.17"
-softbuffer = "0.4"
-soryn-sandbox = { path = "sandbox" }
-ureq = { version = "3", default-features = false, features = ["cookies", "gzip", "rustls", "platform-verifier"] }
 url = "2"
-winit = "0.30"
-tao = { version = "0.38", optional = true }
-wry = { version = "0.58", optional = true }
-zeroize = "1"
-jpeg-decoder = { version = "0.3", default-features = false }
 
-# Klein und schnell: weniger Programmcode bedeutet auch weniger Arbeitsspeicher.
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+wry = "0.58"
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
-
-# Die Schlüsselableitung soll auch in Testbauten nicht quälend langsam sein.
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
-opt-level = 3

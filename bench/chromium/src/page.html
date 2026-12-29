@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>Soryn Chromium – Testseite</title>
+<h1>Chromium-Testseite · Tab __TAB__</h1>
+<p>Diese lokale Seite belegt Speicher und führt einen wiederkehrenden Timer aus.</p>
+<output id="ticks"></output>
+<script>
+  const data = new Uint8Array(8 * 1024 * 1024).fill(1);
+  let tick = 0;
+  setInterval(() => {
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 32) sum += data[i];
+    document.getElementById('ticks').textContent = ++tick + ' · ' + sum;
+    if (tick === 1 && window.ipc) window.ipc.postMessage('ready');
+  }, 100);
+</script>
+</html>
