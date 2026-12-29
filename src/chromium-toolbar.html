@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box} body{margin:0;padding:5px 8px;background:#eef0f3;color:#20242a;font:14px system-ui}
+nav,form{display:flex;align-items:center;gap:4px;height:34px}
+#tabs{display:flex;gap:4px;overflow:auto;scrollbar-width:none;min-width:0}
+button,input{font:inherit;border:1px solid #aeb5bf;border-radius:4px;background:white;color:inherit;height:27px}
+button{cursor:pointer;white-space:nowrap} #tabs button{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+button[aria-selected=true]{background:#dce7fa;border-color:#58749d;font-weight:600}
+input{flex:1;min-width:0;padding:0 7px} #status{max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8a2525}
+</style>
+<nav aria-label="Tabs">
+  <div id="tabs" role="tablist"></div>
+  <button type="button" data-command="new" title="Neuer Tab">+</button>
+  <button type="button" data-command="close" title="Aktiven Tab schließen">×</button>
+</nav>
+<form>
+  <button type="button" data-command="back" title="Zurück">←</button>
+  <button type="button" data-command="forward" title="Vor">→</button>
+  <button type="button" data-command="reload" title="Neu laden">↻</button>
+  <input id="address" aria-label="Adresse oder Suche" placeholder="Adresse oder Suche" autocomplete="off">
+  <button>Öffnen</button>
+  <span id="status" role="status"></span>
+</form>
+<script>
+const address = document.querySelector('#address');
+const tabs = document.querySelector('#tabs');
+const send = command => window.ipc.postMessage(command);
+let browsingAddress = '';
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-command]');
+  if (button) send(button.dataset.command);
+});
+document.querySelector('form').addEventListener('submit', event => {
+  event.preventDefault();
+  address.blur();
+  send('open:' + address.value);
+});
+document.addEventListener('keydown', event => {
+  if (event.ctrlKey && 'ltw'.includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    if (event.key.toLowerCase() === 'l') { address.focus(); address.select(); }
+    else send(event.key.toLowerCase() === 't' ? 'new' : 'close');
+  } else if (event.key === ' ' && event.target === document.body) {
+    event.preventDefault(); address.focus();
+  } else if (event.key === 'Escape' && event.target === address) {
+    address.value = browsingAddress; address.blur();
+  }
+});
+window.update = encoded => {
+  const state = new URLSearchParams(encoded);
+  tabs.replaceChildren(...state.getAll('tab').map((label, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(index === Number(state.get('active'))));
+    button.dataset.command = 'tab:' + index;
+    button.textContent = label;
+    button.title = label;
+    return button;
+  }));
+  tabs.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  browsingAddress = state.get('url') || '';
+  if (document.activeElement !== address) address.value = browsingAddress;
+  document.querySelector('#status').textContent = state.get('status') || '';
+};
+</script>
+</html>

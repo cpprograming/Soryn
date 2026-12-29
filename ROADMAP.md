@@ -1,5 +1,7 @@
 # Roadmap: Soryn (Browser) und Noryx (Engine)
 
+> Archivierter Plan für die Noryx-Fassung. Der Windows-Standardbuild nutzt Chromium über WebView2. Der frühere Build liegt unter [legacy](legacy/README.md).
+
 ## Ziel
 
 Der schnellste und sparsamste Browser für das Lesen und Nachschlagen im Web,
