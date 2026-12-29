@@ -5,25 +5,16 @@ edition = "2021"
 description = "Schlanker Chromium-Browser für Windows"
 publish = false
 default-run = "soryn"
-autotests = false
-
-[[bin]]
-name = "soryn-video"
-path = "src/bin/soryn-video.rs"
-required-features = ["video"]
-
-[features]
-default = []
-video = ["dep:tao", "dep:wry"]
 
 [dependencies]
 url = "2"
-tao = { version = "0.38", optional = true }
-wry = { version = "0.58", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 tao = "0.38"
 wry = "0.58"
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = true

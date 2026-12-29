@@ -4,14 +4,18 @@
 <style>
 *{box-sizing:border-box} body{margin:0;padding:5px 8px;background:#eef0f3;color:#20242a;font:14px system-ui}
 nav,form{display:flex;align-items:center;gap:4px;height:34px}
-#tabs{display:flex;gap:4px;overflow:auto;scrollbar-width:none;min-width:0}
+#tabs,#bookmarks{display:flex;gap:4px;overflow:auto;scrollbar-width:none;min-width:0}
 button,input{font:inherit;border:1px solid #aeb5bf;border-radius:4px;background:white;color:inherit;height:27px}
 button{cursor:pointer;white-space:nowrap} #tabs button{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+[hidden]{display:none!important}
+#bookmarks button{max-width:200px;overflow:hidden;text-overflow:ellipsis}
+button[data-match=true]{outline:2px solid #58749d;outline-offset:-2px}
 button[aria-selected=true]{background:#dce7fa;border-color:#58749d;font-weight:600}
 input{flex:1;min-width:0;padding:0 7px} #status{max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8a2525}
 </style>
 <nav aria-label="Tabs">
   <div id="tabs" role="tablist"></div>
+  <div id="bookmarks" role="list" aria-label="Lesezeichen" hidden></div>
   <button type="button" data-command="new" title="Neuer Tab">+</button>
   <button type="button" data-command="close" title="Aktiven Tab schließen">×</button>
 </nav>
@@ -19,51 +23,181 @@ input{flex:1;min-width:0;padding:0 7px} #status{max-width:35%;overflow:hidden;te
   <button type="button" data-command="back" title="Zurück">←</button>
   <button type="button" data-command="forward" title="Vor">→</button>
   <button type="button" data-command="reload" title="Neu laden">↻</button>
-  <input id="address" aria-label="Adresse oder Suche" placeholder="Adresse oder Suche" autocomplete="off">
+  <button type="button" id="mark" data-command="mark" title="Lesezeichen umschalten" aria-pressed="false">☆</button>
+  <input id="address" aria-label="Adresse oder Suche" placeholder="Adresse, Suche, @Tabs oder /hilfe" autocomplete="off">
   <button>Öffnen</button>
   <span id="status" role="status"></span>
 </form>
 <script>
 const address = document.querySelector('#address');
 const tabs = document.querySelector('#tabs');
+const marks = document.querySelector('#bookmarks');
+const status = document.querySelector('#status');
 const send = command => window.ipc.postMessage(command);
 let browsingAddress = '';
+let commandMode = false;
+let matches = [];
+let choice = 0;
+let renderedInput = '';
+let previewTimer;
+
+function showChoice() {
+  choice = Math.max(0, Math.min(choice, matches.length - 1));
+  matches.forEach((button, index) => {
+    if (index === choice) button.dataset.match = 'true';
+    else delete button.dataset.match;
+  });
+  matches[choice]?.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
+function clearResults() {
+  clearTimeout(previewTimer);
+  renderedInput = '';
+  choice = 0;
+  for (const button of matches) delete button.dataset.match;
+  matches = [];
+  if (!marks.hidden || [...tabs.children].some(button => button.hidden)) {
+    marks.hidden = true;
+    tabs.hidden = false;
+    for (const button of tabs.children) button.hidden = false;
+  }
+}
+
+function searchInput() {
+  return ['@', '#'].includes(address.value.trimStart()[0]);
+}
+
+function requestPreview() {
+  clearResults();
+  status.textContent = '';
+  if (searchInput()) {
+    const input = address.value;
+    previewTimer = setTimeout(() => send('preview:' + input), 45);
+  }
+}
+
+window.showFieldResults = encoded => {
+  const state = new URLSearchParams(encoded);
+  const input = state.get('input');
+  if (document.activeElement !== address || input !== address.value) return;
+  const isTab = input.trimStart().startsWith('@');
+  const indices = state.getAll('index').map(Number);
+  const labels = state.getAll('title');
+  renderedInput = input;
+  marks.hidden = isTab;
+  tabs.hidden = !isTab;
+  if (isTab) {
+    const selected = new Set(indices);
+    for (const [index, button] of [...tabs.children].entries()) button.hidden = !selected.has(index);
+    matches = indices.map(index => tabs.children[index]).filter(Boolean);
+  } else {
+    matches = indices.map((index, position) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.command = 'bookmark:' + index;
+      button.textContent = labels[position];
+      return button;
+    });
+    marks.replaceChildren(...matches);
+  }
+  status.textContent = matches.length ? matches.length + (isTab ? ' passende Tabs' : ' Lesezeichen') : 'Keine Treffer';
+  showChoice();
+};
+
+address.addEventListener('input', requestPreview);
+address.addEventListener('blur', () => {
+  clearResults();
+  status.textContent = '';
+});
+const branchKeys = new Map([
+  ['ArrowLeft', 'back'], ['ArrowRight', 'forward'],
+  ['ArrowUp', 'branch-prev'], ['ArrowDown', 'branch-next']
+]);
+window.openField = () => {
+  commandMode = true;
+  address.value = '';
+  address.focus();
+  clearResults();
+  send('hints');
+};
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-command]');
   if (button) send(button.dataset.command);
 });
 document.querySelector('form').addEventListener('submit', event => {
   event.preventDefault();
-  address.blur();
-  send('open:' + address.value);
+  const value = address.value;
+  if (!value.trim()) return;
+  const selected = renderedInput === value ? matches[choice]?.dataset.command : undefined;
+  if (searchInput() && renderedInput === value && !selected) return;
+
+  if (value.trim() !== '/hilfe') {
+    commandMode = false;
+    address.value = browsingAddress;
+    address.blur();
+  }
+  send(selected ?? 'field:' + value);
 });
 document.addEventListener('keydown', event => {
-  if (event.ctrlKey && 'ltw'.includes(event.key.toLowerCase())) {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey && ['l', 't', 'w'].includes(key)) {
     event.preventDefault();
-    if (event.key.toLowerCase() === 'l') { address.focus(); address.select(); }
-    else send(event.key.toLowerCase() === 't' ? 'new' : 'close');
+    if (key === 'l') window.openField();
+    else send(key === 't' ? 'new' : 'close');
   } else if (event.key === ' ' && event.target === document.body) {
-    event.preventDefault(); address.focus();
+    event.preventDefault();
+    window.openField();
   } else if (event.key === 'Escape' && event.target === address) {
-    address.value = browsingAddress; address.blur();
+    commandMode = false;
+    address.value = browsingAddress;
+    address.blur();
+    send('hide-hints');
+    send('page-focus');
+  } else if (event.target === address && searchInput() &&
+             ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    event.preventDefault();
+    choice += event.key === 'ArrowUp' ? -1 : 1;
+    showChoice();
+  } else if (event.target === address && commandMode && !address.value && branchKeys.has(event.key)) {
+    event.preventDefault();
+    send(branchKeys.get(event.key));
   }
 });
 window.update = encoded => {
   const state = new URLSearchParams(encoded);
-  tabs.replaceChildren(...state.getAll('tab').map((label, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('role', 'tab');
-    button.setAttribute('aria-selected', String(index === Number(state.get('active'))));
-    button.dataset.command = 'tab:' + index;
-    button.textContent = label;
-    button.title = label;
-    return button;
-  }));
-  tabs.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  const labels = state.getAll('tab');
+  const urls = state.getAll('tab-url');
+  const active = Number(state.get('active'));
+  const previous = tabs.querySelector('[aria-selected=true]');
+  while (tabs.children.length > labels.length) tabs.lastElementChild.remove();
+  for (const [index, label] of labels.entries()) {
+    let button = tabs.children[index];
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.dataset.command = 'tab:' + index;
+      tabs.append(button);
+    }
+    if (button.textContent !== label) {
+      button.textContent = label;
+      button.title = label;
+    }
+    if (button.dataset.url !== (urls[index] ?? '')) button.dataset.url = urls[index] ?? '';
+    const selected = String(index === active);
+    if (button.getAttribute('aria-selected') !== selected) {
+      button.setAttribute('aria-selected', selected);
+    }
+  }
+  const selected = tabs.children[active];
+  if (selected !== previous) selected?.scrollIntoView({block:'nearest',inline:'nearest'});
   browsingAddress = state.get('url') || '';
   if (document.activeElement !== address) address.value = browsingAddress;
-  document.querySelector('#status').textContent = state.get('status') || '';
+  const marked = state.get('marked') === 'true';
+  const star = document.querySelector('#mark');
+  star.setAttribute('aria-pressed', String(marked));
+  star.textContent = marked ? '★' : '☆';
+  if (!renderedInput) status.textContent = state.get('status') || '';
 };
 </script>
 </html>
