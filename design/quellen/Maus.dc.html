@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Das Mausrad zum Ausprobieren</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap">
+<style>body{margin:0}a{color:#eafffa}a:hover{color:#4dffd2}</style>
+</helmet>
+<div onMouseDown="{{down}}" onMouseUp="{{up}}" onMouseMove="{{move}}" onContextMenu="{{noMenu}}" style="width:1200px;height:750px;box-sizing:border-box;position:relative;overflow:hidden;background:#0f0d28;color:#eafffa;font-family:Inter,system-ui,sans-serif;user-select:none">
+<div style="padding:56px 130px;display:flex;flex-direction:column;gap:22px">
+<h1 style="margin:0;font-size:36px">Halte die rechte Maustaste gedrückt</h1>
+<p style="margin:0;font-size:18px;line-height:1.6;color:#b3b0d9;max-width:760px">Zieh in eine Richtung und lass los. Über einem Link zeigt das Rad andere Dinge. Zurück ist immer links. Fahr an den unteren Rand für deine Spur.</p>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px"><a data-link="Kleine Gärten" style="display:flex;flex-direction:column;gap:8px;padding:22px;border-radius:14px;background:#1b1745;border:1px solid #332d6b;color:#eafffa;cursor:pointer"><span style="font-size:18px;font-weight:700">Kleine Gärten</span><span style="font-size:14px;color:#b3b0d9">Lesezeit 4 Minuten</span></a><a data-link="Nachtzug nach Süden" style="display:flex;flex-direction:column;gap:8px;padding:22px;border-radius:14px;background:#1b1745;border:1px solid #332d6b;color:#eafffa;cursor:pointer"><span style="font-size:18px;font-weight:700">Nachtzug nach Süden</span><span style="font-size:14px;color:#b3b0d9">Lesezeit 6 Minuten</span></a><a data-link="Brot ohne Eile" style="display:flex;flex-direction:column;gap:8px;padding:22px;border-radius:14px;background:#1b1745;border:1px solid #332d6b;color:#eafffa;cursor:pointer"><span style="font-size:18px;font-weight:700">Brot ohne Eile</span><span style="font-size:14px;color:#b3b0d9">Lesezeit 3 Minuten</span></a></div>
+<div style="font-size:18px;color:#4dffd2;min-height:28px" aria-live="polite">{{said}}</div>
+</div>
+<sc-if value="{{spur}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;left:0;right:0;bottom:0;height:110px;box-sizing:border-box;padding:28px 140px;background:#1b1745;border-top:1px solid #332d6b;display:flex;align-items:flex-start"><div style="display:flex;flex-direction:column;align-items:center;gap:8px;width:120px"><span style="width:16px;height:16px;border-radius:50%;background:#7b5cff"></span><span style="font-size:13px">Start</span></div><span style="flex:1;height:3px;margin-top:7px;background:#7b5cff"></span><div style="display:flex;flex-direction:column;align-items:center;gap:8px;width:120px"><span style="width:16px;height:16px;border-radius:50%;background:#7b5cff"></span><span style="font-size:13px">Suche</span></div><span style="flex:1;height:3px;margin-top:7px;background:#7b5cff"></span><div style="display:flex;flex-direction:column;align-items:center;gap:8px;width:120px"><span style="width:16px;height:16px;border-radius:50%;background:#7b5cff"></span><span style="font-size:13px">Zeitung</span></div><span style="flex:1;height:3px;margin-top:7px;background:#7b5cff"></span><div style="display:flex;flex-direction:column;align-items:center;gap:8px;width:120px"><span style="width:16px;height:16px;border-radius:50%;background:#4dffd2"></span><span style="font-size:13px">Jetzt</span></div></div>
+</sc-if>
+<sc-if value="{{open}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;left:{{x}}px;top:{{y}}px;width:0;height:0">
+<span style="position:absolute;left:-14px;top:-14px;width:22px;height:22px;border-radius:50%;border:3px solid #4dffd2;background:#0f0d28"></span>
+<button style="position:absolute;left:-75px;top:-110px;width:150px;height:60px;border-radius:30px;border:2px solid {{o.border}};background:{{o.bg}};color:{{o.fg}};font:700 16px Inter,system-ui,sans-serif;cursor:pointer">{{o.text}}</button><button style="position:absolute;left:45px;top:-30px;width:150px;height:60px;border-radius:30px;border:2px solid {{r.border}};background:{{r.bg}};color:{{r.fg}};font:700 16px Inter,system-ui,sans-serif;cursor:pointer">{{r.text}}</button><button style="position:absolute;left:-75px;top:50px;width:150px;height:60px;border-radius:30px;border:2px solid {{u.border}};background:{{u.bg}};color:{{u.fg}};font:700 16px Inter,system-ui,sans-serif;cursor:pointer">{{u.text}}</button><button style="position:absolute;left:-195px;top:-30px;width:150px;height:60px;border-radius:30px;border:2px solid {{l.border}};background:{{l.bg}};color:{{l.fg}};font:700 16px Inter,system-ui,sans-serif;cursor:pointer">{{l.text}}</button>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":750}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { open: false, spur: false, said: '', x: 0, y: 0, link: '', dir: '' }; }
+  at(e) { const r = e.currentTarget.getBoundingClientRect(); const s = 1200 / r.width; return [(e.clientX - r.left) * s, (e.clientY - r.top) * s]; }
+  dir(dx, dy) { if (Math.hypot(dx, dy) < 40) return ''; return Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'l' : 'r') : (dy < 0 ? 'o' : 'u'); }
+  words() { return this.state.link ? { l: 'Zurück', o: 'Neuer Tab', r: 'Für später', u: 'Vorschau' } : { l: 'Zurück', o: 'Alle Tabs', r: 'Vor', u: 'Suchen' }; }
+  pick(d) { const w = this.words()[d]; const about = this.state.link && d !== 'l' ? ': ' + this.state.link : ''; this.setState({ open: false, dir: '', said: w ? w + about : '' }); }
+  renderVals() {
+    const w = this.words();
+    const look = (d) => this.state.dir === d ? { text: w[d], bg: '#4dffd2', fg: '#0f0d28', border: '#4dffd2' } : { text: w[d], bg: '#1b1745', fg: '#eafffa', border: '#7b5cff' };
+    return {
+      open: this.state.open, spur: this.state.spur && !this.state.open, said: this.state.said, x: this.state.x, y: this.state.y,
+      l: look('l'), o: look('o'), r: look('r'), u: look('u'),
+      noMenu: (e) => e.preventDefault(),
+      down: (e) => {
+        const [px, py] = this.at(e);
+        if (this.state.open) { this.pick(this.dir(px - this.state.x, py - this.state.y)); return; }
+        const a = e.target.closest ? e.target.closest('[data-link]') : null;
+        if (a && e.button === 0) { this.setState({ said: 'Geöffnet: ' + a.getAttribute('data-link') }); return; }
+        this.start = [px, py];
+        this.setState({ open: true, said: '', dir: '', link: a ? a.getAttribute('data-link') : '', x: Math.min(990, Math.max(210, px)), y: Math.min(620, Math.max(130, py)) });
+      },
+      move: (e) => {
+        const [px, py] = this.at(e);
+        if (!this.state.open) { const spur = py > (this.state.spur ? 640 : 730); if (spur !== this.state.spur) this.setState({ spur }); return; }
+        const from = e.buttons ? this.start : [this.state.x, this.state.y];
+        const dir = this.dir(px - from[0], py - from[1]);
+        if (dir !== this.state.dir) this.setState({ dir });
+      },
+      up: (e) => {
+        if (!this.state.open) return;
+        const [px, py] = this.at(e);
+        const d = this.dir(px - this.start[0], py - this.start[1]);
+        if (d) this.pick(d);
+      },
+    };
+  }
+}
+</script>
+</body>
+</html>
