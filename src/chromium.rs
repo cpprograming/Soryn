@@ -23,13 +23,15 @@ enum Message {
     Command(String),
     Ready,
     FocusField(u64),
+    FocusTabs(u64),
     NativeCommand(u64, &'static str),
     PageTitle(u64, Url, String),
-    CheckTab(u64, String, bool),
+    CheckTab(u64, u64, String, bool, Option<f32>),
     Scrolled(u64, f32),
     WindowChanged,
     Loaded(u64, String),
     Popup(u64, String),
+    SaveLink(u64, String),
 }
 
 struct Bookmark {
@@ -66,30 +68,6 @@ impl Toolbar {
         }
     }
 
-    fn render(&self, encoded: &str) -> Result<(), String> {
-        match self {
-            Self::Native(toolbar) => {
-                toolbar.render(encoded);
-                Ok(())
-            }
-            Self::Web(view) => view
-                .evaluate_script(&format!("window.update?.('{encoded}')"))
-                .map_err(|error| error.to_string()),
-        }
-    }
-
-    fn preview(&self, encoded: &str) -> Result<(), String> {
-        match self {
-            Self::Native(toolbar) => {
-                toolbar.preview(encoded);
-                Ok(())
-            }
-            Self::Web(view) => view
-                .evaluate_script(&format!("window.showFieldResults?.('{encoded}')"))
-                .map_err(|error| error.to_string()),
-        }
-    }
-
     fn resize(&self, window: &Window, bounds: Rect) -> Result<(), String> {
         match self {
             Self::Native(toolbar) => {
@@ -120,7 +98,10 @@ struct Browser {
     generation: u64,
     status: String,
     minimized: bool,
+    page_bounds: Option<Rect>,
     confirm_tab: Option<(String, Instant)>,
+    queued_tab: Option<(usize, Instant)>,
+    tab_check: u64,
     restore_scroll: Option<(Url, f32)>,
 }
 
@@ -147,7 +128,7 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
         .with_inner_size(LogicalSize::new(1100.0, 760.0))
         .build(&events)
         .map_err(|error| error.to_string())?;
-    let (toolbar_bounds, _) = bounds(&window);
+    let (toolbar_bounds, _) = bounds(&window, native);
     let mut context = WebContext::new(Some(directory.join("chromium")));
     let toolbar = if native {
         let proxy = proxy.clone();
@@ -205,7 +186,10 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
         generation: 0,
         status: String::new(),
         minimized: false,
+        page_bounds: None,
         confirm_tab: None,
+        queued_tab: None,
+        tab_check: 0,
         restore_scroll: None,
     };
     if let Some(address) = address {
@@ -221,10 +205,15 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
             {
                 browser.request_command(command)
             }
-            Event::UserEvent(Message::CheckTab(generation, command, safe))
-                if generation == browser.generation =>
+            Event::UserEvent(Message::CheckTab(generation, check, command, safe, scroll))
+                if generation == browser.generation && check == browser.tab_check =>
             {
-                if safe {
+                if let Some(y) = scroll {
+                    browser.tabs.trail_mut().set_scroll(y);
+                }
+                if browser.queued_tab.is_some() {
+                    Ok(())
+                } else if safe {
                     browser.command(&command)
                 } else {
                     browser.confirm_tab = Some((command, Instant::now()));
@@ -258,6 +247,14 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
             {
                 browser.toolbar.open_field()
             }
+            Event::UserEvent(Message::FocusTabs(generation))
+                if generation == browser.generation =>
+            {
+                if let Toolbar::Native(toolbar) = &browser.toolbar {
+                    toolbar.open_tabs();
+                }
+                Ok(())
+            }
             Event::UserEvent(Message::Ready) => {
                 let _ = browser.toolbar.focus();
                 browser.refresh()
@@ -276,6 +273,20 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
                         trail.visit(url);
                         browser.tabs.add_behind(trail);
                         browser.save().and_then(|()| browser.refresh())
+                    }
+                    _ => Ok(()),
+                }
+            }
+            Event::UserEvent(Message::SaveLink(generation, address))
+                if generation == browser.generation =>
+            {
+                match Url::parse(&address) {
+                    Ok(url)
+                        if bookmark_url(&url)
+                            && !browser.bookmarks.iter().any(|mark| mark.url == url) =>
+                    {
+                        let title = url.host_str().unwrap_or("Lesezeichen").to_owned();
+                        browser.update_bookmark(url, &title)
                     }
                     _ => Ok(()),
                 }
@@ -301,6 +312,20 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
             }
             _ => Ok(()),
         };
+        let result = result.and_then(|()| {
+            if matches!(*flow, ControlFlow::ExitWithCode(_)) {
+                return Ok(());
+            }
+            if let Some((index, deadline)) = browser.queued_tab {
+                if Instant::now() >= deadline {
+                    browser.queued_tab = None;
+                    browser.check_command(&format!("tab:{index}"))?;
+                } else {
+                    *flow = ControlFlow::WaitUntil(deadline);
+                }
+            }
+            Ok(())
+        });
         if let Err(error) = result {
             eprintln!("soryn: {error}");
             browser.status = error;
@@ -309,9 +334,10 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
     });
 }
 
-fn bounds(window: &Window) -> (Rect, Rect) {
+fn bounds(window: &Window, native: bool) -> (Rect, Rect) {
     let size = window.inner_size();
-    let bar = ((BAR * window.scale_factor()).round() as u32).min(size.height);
+    let height = if native { 0.0 } else { BAR };
+    let bar = ((height * window.scale_factor()).round() as u32).min(size.height);
     let rect = |top: i32, height: u32| Rect {
         position: PhysicalPosition::new(0, top).into(),
         size: PhysicalSize::new(size.width.max(1), height.max(1)).into(),
@@ -339,7 +365,9 @@ impl Browser {
 
     fn show(&mut self) -> Result<(), String> {
         self.page = None;
+        self.page_bounds = None;
         self.generation += 1;
+        self.queued_tab = None;
         self.confirm_tab = None;
         self.restore_scroll = None;
         self.status.clear();
@@ -353,9 +381,18 @@ impl Browser {
             }
             let load = self.proxy.clone();
             let popup = self.proxy.clone();
+            let page_bounds = bounds(&self.window, matches!(self.toolbar, Toolbar::Native(_))).1;
             let view = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_url(url.as_str())
-                .with_bounds(bounds(&self.window).1)
+                .with_bounds(page_bounds)
+                .with_focused(
+                    !matches!(&self.toolbar, Toolbar::Native(toolbar) if toolbar.is_editing()),
+                )
+                .with_initialization_script(if matches!(self.toolbar, Toolbar::Native(_)) {
+                    "window.sorynNative = true;"
+                } else {
+                    ""
+                })
                 .with_initialization_script(include_str!("chromium-shortcuts.js"))
                 .with_navigation_handler(move |url| {
                     Url::parse(&url).is_ok_and(|url| {
@@ -381,6 +418,7 @@ impl Browser {
                 attach_native_accelerators(&view, self.proxy.clone(), generation)?;
             }
             self.page = Some(view);
+            self.page_bounds = Some(page_bounds);
         } else {
             let _ = self.toolbar.focus();
         }
@@ -450,6 +488,31 @@ impl Browser {
         if let Some(input) = command.strip_prefix("preview:") {
             return self.preview_field(input);
         }
+        if let Some(index) = command
+            .strip_prefix("tab:")
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            if index < self.tabs.len() {
+                self.tab_check += 1;
+                self.queued_tab = (index != self.tabs.active())
+                    .then(|| (index, Instant::now() + Duration::from_millis(65)));
+            }
+            return Ok(());
+        }
+        if matches!(
+            command,
+            "new" | "close" | "back" | "forward" | "branch-prev" | "branch-next"
+        ) || command.starts_with("open:")
+            || command.starts_with("bookmark:")
+            || command.starts_with("link:")
+        {
+            self.queued_tab = None;
+            self.tab_check += 1;
+        }
+        self.check_command(command)
+    }
+
+    fn check_command(&mut self, command: &str) -> Result<(), String> {
         let changes_tab = match command {
             "new" | "close" => true,
             _ => command
@@ -464,15 +527,20 @@ impl Browser {
             if !confirmed {
                 let proxy = self.proxy.clone();
                 let generation = self.generation;
+                let check = self.tab_check;
                 let command = command.to_owned();
                 return view
                     .evaluate_script_with_callback(
-                        "window.sorynAccess?.('safe-to-leave') === true",
+                        "String(window.sorynAccess?.('safe-to-leave') === true) + ',' + Math.max(0, Math.round(window.scrollY))",
                         move |answer| {
+                            let (safe, scroll) = answer.trim_matches('"').split_once(',').unwrap_or(("", ""));
+                            let scroll = scroll.parse::<f32>().ok().filter(|y| (0.0..=100_000_000.0).contains(y));
                             let _ = proxy.send_event(Message::CheckTab(
                                 generation,
+                                check,
                                 command.clone(),
-                                answer == "true",
+                                safe == "true",
+                                scroll,
                             ));
                         },
                     )
@@ -483,6 +551,16 @@ impl Browser {
     }
 
     fn command(&mut self, command: &str) -> Result<(), String> {
+        if let Some(id) = command
+            .strip_prefix("history:")
+            .and_then(|id| id.parse().ok())
+        {
+            return if self.tabs.trail_mut().jump(id) {
+                self.show()
+            } else {
+                Ok(())
+            };
+        }
         if let Some(index) = command
             .strip_prefix("bookmark:")
             .and_then(|value| value.parse::<usize>().ok())
@@ -552,6 +630,13 @@ impl Browser {
                     return self.show();
                 }
                 "hints" | "hide-hints" => {
+                    if let Toolbar::Native(toolbar) = &self.toolbar {
+                        if command == "hints" {
+                            toolbar.render_trail(self.tabs.trail());
+                        } else {
+                            toolbar.close_field();
+                        }
+                    }
                     if let Some(view) = &self.page {
                         let action = if command == "hints" { "show" } else { "hide" };
                         view.evaluate_script(&format!("window.sorynAccess?.('{action}')"))
@@ -560,6 +645,13 @@ impl Browser {
                     return Ok(());
                 }
                 "page-focus" => {
+                    if let Toolbar::Native(toolbar) = &self.toolbar {
+                        if self.page.is_some() {
+                            toolbar.close_field();
+                        } else {
+                            toolbar.open_field();
+                        }
+                    }
                     if let Some(view) = &self.page {
                         view.focus().map_err(|error| error.to_string())?;
                     }
@@ -590,16 +682,21 @@ impl Browser {
         else {
             return Ok(());
         };
-        let existing = self.bookmarks.iter().position(|mark| mark.url == url);
-        if existing.is_none() && self.bookmarks.len() >= 1000 {
-            return Err("Es sind bereits 1.000 Lesezeichen gespeichert.".into());
-        }
         let title = self
             .tabs
             .trail()
             .current_title()
             .or_else(|| url.host_str())
             .unwrap_or("Lesezeichen");
+        let title = title.to_owned();
+        self.update_bookmark(url, &title)
+    }
+
+    fn update_bookmark(&mut self, url: Url, title: &str) -> Result<(), String> {
+        let existing = self.bookmarks.iter().position(|mark| mark.url == url);
+        if existing.is_none() && self.bookmarks.len() >= 1000 {
+            return Err("Es sind bereits 1.000 Lesezeichen gespeichert.".into());
+        }
         let title = clean_title(title);
         // Persist before applying the change to the live list.
         let mut text = String::new();
@@ -653,16 +750,73 @@ impl Browser {
 
     fn preview_field(&self, input: &str) -> Result<(), String> {
         let Some((mode, query)) = field::search_input(input) else {
+            if let Toolbar::Native(toolbar) = &self.toolbar {
+                let query = field::Query::new(SearchMode::Bookmarks, input);
+                let lines = self.tabs.trail().lines();
+                let hits: Vec<_> = lines
+                    .iter()
+                    .rev()
+                    .filter_map(|line| {
+                        let url = line.url.as_str();
+                        let title = line.title.unwrap_or(url);
+                        query
+                            .matches(line.id, title, url)
+                            .then_some((line.id, title))
+                    })
+                    .take(24)
+                    .collect();
+                toolbar.preview(input, "history", &hits, |id| {
+                    (
+                        lines
+                            .iter()
+                            .find(|line| line.id == id)
+                            .map_or(String::new(), |line| line.url.to_string()),
+                        0,
+                    )
+                });
+            }
             return Ok(());
         };
+        let hits = self.search_field(mode, query);
+        if let Toolbar::Native(toolbar) = &self.toolbar {
+            let prefix = if mode == SearchMode::Tabs {
+                "tab"
+            } else {
+                "bookmark"
+            };
+            toolbar.preview(input, prefix, &hits, |index| {
+                if prefix == "tab" {
+                    self.tabs.get(index).map_or((String::new(), 0), |tab| {
+                        (
+                            tab.trail
+                                .current_url()
+                                .map_or_else(String::new, Url::to_string),
+                            tab.group,
+                        )
+                    })
+                } else {
+                    (
+                        self.bookmarks
+                            .get(index)
+                            .map_or_else(String::new, |mark| mark.url.to_string()),
+                        0,
+                    )
+                }
+            });
+            return Ok(());
+        }
         let mut state = url::form_urlencoded::Serializer::new(String::new());
         state.append_pair("input", input);
-        for (index, title) in self.search_field(mode, query) {
+        for (index, title) in hits {
             state
                 .append_pair("index", &index.to_string())
                 .append_pair("title", title);
         }
-        self.toolbar.preview(&state.finish())
+        if let Toolbar::Web(view) = &self.toolbar {
+            view.evaluate_script(&format!("window.showFieldResults?.('{}')", state.finish()))
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     fn submit_field(&mut self, input: &str) -> Result<(), String> {
@@ -693,45 +847,52 @@ impl Browser {
     }
 
     fn refresh(&self) -> Result<(), String> {
-        let mut state = url::form_urlencoded::Serializer::new(String::new());
-        state
-            .append_pair("active", &self.tabs.active().to_string())
-            .append_pair("status", &self.status)
-            .append_pair(
-                "marked",
-                if self
-                    .bookmarks
-                    .iter()
-                    .any(|mark| Some(&mark.url) == self.tabs.trail().current_url())
-                {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
-        for index in 0..self.tabs.len() {
-            if let Some(tab) = self.tabs.get(index) {
+        let label = |index| {
+            self.tabs.get(index).map(|tab| {
                 let url = tab
                     .trail
                     .current_url()
                     .filter(|url| allowed(url))
                     .map_or("", Url::as_str);
-                let label = tab
+                let name = tab
                     .trail
                     .current_title()
                     .or_else(|| tab.trail.current_url().and_then(Url::host_str))
                     .filter(|text| !text.is_empty())
                     .unwrap_or("Neuer Tab");
-                state.append_pair("tab", label);
-                state.append_pair("tab-url", url);
-                if index == self.tabs.active() {
-                    state.append_pair("url", url);
+                (name, url)
+            })
+        };
+        let active = self.tabs.active();
+        let address = label(active).map_or("", |(_, url)| url);
+        let marked = self
+            .bookmarks
+            .iter()
+            .any(|mark| Some(&mark.url) == self.tabs.trail().current_url());
+        match &self.toolbar {
+            Toolbar::Native(toolbar) => {
+                let labels: Vec<_> = (0..self.tabs.len())
+                    .filter_map(|index| label(index).map(|(name, _)| name))
+                    .collect();
+                toolbar.render(&labels, active, address, &self.status, marked);
+                toolbar.render_trail(self.tabs.trail());
+                Ok(())
+            }
+            Toolbar::Web(view) => {
+                let mut state = url::form_urlencoded::Serializer::new(String::new());
+                state
+                    .append_pair("active", &active.to_string())
+                    .append_pair("status", &self.status)
+                    .append_pair("marked", if marked { "true" } else { "false" })
+                    .append_pair("url", address);
+                for (title, url) in (0..self.tabs.len()).filter_map(label) {
+                    state.append_pair("tab", title).append_pair("tab-url", url);
                 }
+                // Encode before interpolating the state into a script literal.
+                view.evaluate_script(&format!("window.update?.('{}')", state.finish()))
+                    .map_err(|error| error.to_string())
             }
         }
-        // Form-URL-Encoding keeps the argument ASCII and escapes quotes.
-        let encoded = state.finish();
-        self.toolbar.render(&encoded)
     }
 
     fn resize(&mut self) -> Result<(), String> {
@@ -746,10 +907,15 @@ impl Browser {
         if minimized {
             return Ok(());
         }
-        let (bar, page) = bounds(&self.window);
+        let (bar, page) = bounds(&self.window, matches!(self.toolbar, Toolbar::Native(_)));
         self.toolbar.resize(&self.window, bar)?;
-        if let Some(view) = &self.page {
+        if let Some(view) = self
+            .page
+            .as_ref()
+            .filter(|_| self.page_bounds != Some(page))
+        {
             view.set_bounds(page).map_err(|error| error.to_string())?;
+            self.page_bounds = Some(page);
         }
         Ok(())
     }
@@ -872,6 +1038,18 @@ fn attach_page_shortcut(
                         let text = take_pwstr(text);
                         let message = if text == "focus-field" {
                             Some(Message::FocusField(generation))
+                        } else if text == "focus-tabs" {
+                            Some(Message::FocusTabs(generation))
+                        } else if text == "dismiss-field" {
+                            Some(Message::NativeCommand(generation, "hide-hints"))
+                        } else if text == "back" {
+                            Some(Message::NativeCommand(generation, "back"))
+                        } else if text == "forward" {
+                            Some(Message::NativeCommand(generation, "forward"))
+                        } else if let Some(url) = text.strip_prefix("wheel-tab:") {
+                            Some(Message::Popup(generation, url.to_owned()))
+                        } else if let Some(url) = text.strip_prefix("wheel-save:") {
+                            Some(Message::SaveLink(generation, url.to_owned()))
                         } else {
                             text.strip_prefix("scroll:").and_then(|value| {
                                 let y = value.parse::<f32>().ok()?;

@@ -1,3 +1,4 @@
+use crate::trail::Trail;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -5,10 +6,15 @@ use std::{
 };
 use tao::{platform::windows::WindowExtWindows, window::Window};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::{CreateFontW, DeleteObject, GetStockObject, DEFAULT_GUI_FONT, HFONT},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{
+        BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
+        InvalidateRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, DC_BRUSH,
+        DEFAULT_GUI_FONT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT,
+        PAINTSTRUCT, TRANSPARENT,
+    },
     UI::{
-        Controls::EM_SETCUEBANNER,
+        Controls::{EM_SETCUEBANNER, EM_SETSEL},
         Input::KeyboardAndMouse::{
             GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F6, VK_LEFT,
             VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
@@ -21,6 +27,7 @@ use windows_sys::Win32::{
 const EDIT: u16 = 101;
 const TABS: u16 = 102;
 const MARK: u16 = 106;
+const FIELD_HEIGHT: i32 = 72;
 const BUTTONS: &[(u16, &str, &str)] = &[
     (103, "←", "back"),
     (104, "→", "forward"),
@@ -28,6 +35,8 @@ const BUTTONS: &[(u16, &str, &str)] = &[
     (MARK, "☆", "mark"),
     (107, "+", "new"),
     (108, "×", "close"),
+    (109, "@", "@"),
+    (110, "#", "#"),
 ];
 
 pub struct NativeToolbar {
@@ -36,16 +45,27 @@ pub struct NativeToolbar {
     controls: Vec<HWND>,
     font: Cell<HFONT>,
     font_height: Cell<i32>,
+    layout: Cell<Option<(u32, u64)>>,
+    marked: Cell<bool>,
 }
 
 struct State {
     edit: HWND,
     list: HWND,
     status: HWND,
+    backdrop: HWND,
+    panel: HWND,
+    parent: HWND,
+    dpi: Cell<f64>,
+    field_open: Cell<bool>,
+    trail: RefCell<Vec<(usize, bool, String)>>,
+    tab_details: RefCell<Vec<(usize, String, String, u32)>>,
     send: Box<dyn Fn(String)>,
     updating: Cell<bool>,
     focus_order: Vec<HWND>,
     address: RefCell<String>,
+    shown_status: RefCell<String>,
+    browser_status: RefCell<String>,
     mode: Cell<Option<char>>,
     labels: RefCell<Vec<String>>,
     active: Cell<usize>,
@@ -88,12 +108,7 @@ impl NativeToolbar {
             };
             Ok(hwnd)
         };
-        let edit = create(
-            "EDIT",
-            "",
-            EDIT,
-            WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-        )?;
+        let edit = create("EDIT", "", EDIT, WS_TABSTOP | ES_AUTOHSCROLL as u32)?;
         let list = create(
             "COMBOBOX",
             "",
@@ -102,10 +117,12 @@ impl NativeToolbar {
         )?;
         let status = create("STATIC", "", 0, 0)?;
         for &(id, label, _) in BUTTONS {
-            create("BUTTON", label, id, WS_TABSTOP)?;
+            create("BUTTON", label, id, WS_TABSTOP | BS_FLAT as u32)?;
         }
 
         let backdrop = create("STATIC", "", 0, 0)?;
+        let panel = create("STATIC", "", 111, 0)?;
+        unsafe { ShowWindow(panel, SW_HIDE) };
         unsafe {
             SetWindowPos(
                 backdrop,
@@ -122,12 +139,21 @@ impl NativeToolbar {
             edit,
             list,
             status,
+            backdrop,
+            panel,
+            parent,
+            dpi: Cell::new(1.0),
+            field_open: Cell::new(false),
+            trail: RefCell::new(Vec::new()),
+            tab_details: RefCell::new(Vec::new()),
             send: Box::new(send),
             updating: Cell::new(false),
-            focus_order: [0_usize, 1, 7, 8, 3, 4, 5, 6]
+            focus_order: [0_usize, 1, 9, 10, 7, 8, 3, 4, 5, 6]
                 .map(|index| handles.0[index])
                 .to_vec(),
             address: RefCell::new(String::new()),
+            shown_status: RefCell::new(String::new()),
+            browser_status: RefCell::new(String::new()),
             mode: Cell::new(None),
             labels: RefCell::new(Vec::new()),
             active: Cell::new(0),
@@ -138,12 +164,17 @@ impl NativeToolbar {
             if SetWindowSubclass(parent, Some(parent_proc), 1, ptr) == 0 {
                 return Err("Fenster für Soryns Leiste konnte nicht verbunden werden.".into());
             }
+            if SetWindowSubclass(panel, Some(panel_proc), 1, ptr) == 0 {
+                RemoveWindowSubclass(parent, Some(parent_proc), 1);
+                return Err("Soryns Ansichten konnten nicht verbunden werden.".into());
+            }
             for (index, &control) in state.focus_order.iter().enumerate() {
                 if SetWindowSubclass(control, Some(control_proc), 1, ptr) == 0 {
                     for &registered in &state.focus_order[..index] {
                         RemoveWindowSubclass(registered, Some(control_proc), 1);
                     }
                     RemoveWindowSubclass(parent, Some(parent_proc), 1);
+                    RemoveWindowSubclass(panel, Some(panel_proc), 1);
                     return Err("Tastatur für Soryns Leiste konnte nicht verbunden werden.".into());
                 }
             }
@@ -160,55 +191,27 @@ impl NativeToolbar {
             controls: std::mem::take(&mut handles.0),
             font: Cell::new(null_mut()),
             font_height: Cell::new(0),
+            layout: Cell::new(None),
+            marked: Cell::new(false),
         };
+        for &control in &toolbar.controls {
+            unsafe { ShowWindow(control, SW_HIDE) };
+        }
         toolbar.resize(window);
         Ok(toolbar)
     }
 
     pub fn resize(&self, window: &Window) {
         let dpi = window.scale_factor();
+        self.state.dpi.set(dpi);
+        self.state.update_panel();
         let size = window.inner_size();
+        let layout = Some((size.width, dpi.to_bits()));
+        if self.layout.replace(layout) == layout {
+            return;
+        }
         let px = |value| physical(value, dpi);
         self.update_font(px(15));
-        let width = i32::try_from(size.width).unwrap_or(i32::MAX);
-        let move_to = |handle, x, y, w: i32, h| unsafe {
-            MoveWindow(handle, x, px(y), w.max(1), px(h), 1);
-        };
-        // Paint vacated control positions after a monitor DPI change.
-        move_to(self.controls[9], 0, 0, width, 82);
-        let button = px(36);
-        move_to(self.state.list, px(8), 6, width - px(16) - button * 2, 300);
-        let bottom = 39;
-        for (index, &handle) in self.controls[3..9].iter().enumerate() {
-            if index < 4 {
-                move_to(
-                    handle,
-                    px(8) + index as i32 * button,
-                    bottom,
-                    button - px(2),
-                    28,
-                );
-            } else {
-                let x = width - px(8) - (6 - index as i32) * button;
-                move_to(handle, x.max(0), 6, button - px(2), 27);
-            }
-        }
-        let left = px(8) + button * 4;
-        let notice = px(215).min(width / 3);
-        move_to(
-            self.state.edit,
-            left,
-            bottom,
-            width - left - notice - px(10),
-            28,
-        );
-        move_to(
-            self.state.status,
-            (width - notice - px(6)).max(0),
-            bottom + 3,
-            notice,
-            38,
-        );
     }
 
     fn update_font(&self, height: i32) {
@@ -254,92 +257,271 @@ impl NativeToolbar {
         self.state.open_field();
     }
 
-    pub fn render(&self, encoded: &str) {
-        let mut labels = Vec::new();
-        let mut active = 0;
-        for (key, value) in url::form_urlencoded::parse(encoded.as_bytes()) {
-            match key.as_ref() {
-                "tab" => labels.push(value.into_owned()),
-                "active" => active = value.parse().unwrap_or(0),
-                "status" => set_text(self.state.status, &value),
-                "url" => *self.state.address.borrow_mut() = value.into_owned(),
-                "marked" => set_text(self.controls[6], if value == "true" { "★" } else { "☆" }),
-                _ => {}
-            }
-        }
-        self.state.active.set(active);
-        let changed = *self.state.labels.borrow() != labels;
-        if changed {
-            *self.state.labels.borrow_mut() = labels;
-        }
-        if self.state.mode.get().is_none() {
-            if changed {
-                self.state.show_tabs();
-            } else {
-                select(self.state.list, active);
-            }
-        }
-        let editing = unsafe { GetFocus() == self.state.edit };
-        if !editing {
-            let address = self.state.address.borrow().clone();
-            self.state.set_edit(&address);
+    pub fn open_tabs(&self) {
+        self.state.open_tabs();
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.state.field_open.get() && unsafe { GetFocus() == self.state.edit }
+    }
+
+    pub fn close_field(&self) {
+        self.state.field_open.set(false);
+        self.state.show_tabs();
+        self.state.update_panel();
+    }
+
+    pub fn render_trail(&self, trail: &Trail) {
+        if self.state.field_open.get() && self.state.mode.get().is_none() {
+            *self.state.trail.borrow_mut() = trail
+                .lines()
+                .into_iter()
+                .map(|line| {
+                    (
+                        line.depth,
+                        line.current,
+                        line.title.unwrap_or(line.url.as_str()).to_owned(),
+                    )
+                })
+                .collect();
+            self.state.update_panel();
         }
     }
 
-    pub fn preview(&self, encoded: &str) {
-        let mut prefix = "tab";
-        let mut indices = Vec::new();
-        let mut labels = Vec::new();
-        for (key, value) in url::form_urlencoded::parse(encoded.as_bytes()) {
-            match key.as_ref() {
-                "input" if value != edit_text(self.state.edit) => return,
-                "input" if value.trim_start().starts_with('#') => prefix = "bookmark",
-                "index" => indices.push(value.into_owned()),
-                "title" => labels.push(value.into_owned()),
-                _ => {}
-            }
+    pub fn render(
+        &self,
+        labels: &[&str],
+        active: usize,
+        address: &str,
+        status: &str,
+        marked: bool,
+    ) {
+        if self.state.browser_status.borrow().as_str() != status {
+            *self.state.browser_status.borrow_mut() = status.to_owned();
         }
-        let count = labels.len();
+        if self.state.mode.get().is_none() {
+            self.state.show_status(status);
+        }
+        if self.marked.replace(marked) != marked {
+            set_text(self.controls[6], if marked { "★" } else { "☆" });
+        }
+        let address_changed = *self.state.address.borrow() != address;
+        if address_changed {
+            *self.state.address.borrow_mut() = address.to_owned();
+        }
+        self.state.active.set(active);
+        self.state.update_labels(labels);
+        if self.state.mode.get().is_none() {
+            select(self.state.list, active);
+        }
+        if self.state.mode.get().is_none()
+            && unsafe { GetFocus() != self.state.edit }
+            && edit_text(self.state.edit) != address
+        {
+            self.state.set_edit(address);
+        }
+    }
+
+    pub fn preview(
+        &self,
+        input: &str,
+        prefix: &str,
+        hits: &[(usize, &str)],
+        detail: impl Fn(usize) -> (String, u32),
+    ) {
+        if input != edit_text(self.state.edit) {
+            return;
+        }
         self.state.replace_list(
-            labels,
-            indices.into_iter().map(|index| format!("{prefix}:{index}")),
+            hits.iter().map(|(_, title)| *title),
+            hits.iter().map(|(index, _)| format!("{prefix}:{index}")),
         );
-        if count == 0 {
-            set_text(self.state.status, "Keine Treffer");
-        } else {
-            set_text(self.state.status, &format!("{count} Treffer"));
+        *self.state.tab_details.borrow_mut() = hits
+            .iter()
+            .map(|(index, title)| {
+                let (url, group) = detail(*index);
+                let title = if prefix == "history" {
+                    format!("Verlauf · {title}")
+                } else {
+                    (*title).to_owned()
+                };
+                (*index, title, url, group)
+            })
+            .collect();
+        if prefix == "history" && hits.is_empty() {
+            self.state.show_tabs();
+            return;
         }
+        let notice = if hits.is_empty() {
+            "Keine Treffer".into()
+        } else {
+            format!("{} Treffer", hits.len())
+        };
+        self.state.show_status(&notice);
+        self.state.update_panel();
     }
 }
 
 impl State {
+    fn open_tabs(&self) {
+        self.field_open.set(true);
+        self.set_edit("@");
+        self.preview_input("@");
+        unsafe {
+            SetFocus(self.edit);
+            SendMessageW(self.edit, EM_SETSEL, 1, 1);
+        }
+    }
+
+    fn update_field(&self, client: RECT) {
+        unsafe {
+            if !self.field_open.get() {
+                for control in [self.edit, self.status, self.backdrop] {
+                    if IsWindowVisible(control) != 0 {
+                        ShowWindow(control, SW_HIDE);
+                    }
+                }
+                return;
+            }
+            let px = |value| physical(value, self.dpi.get());
+            let width = (client.right - px(36)).min(px(760)).max(1);
+            let left = (client.right - width) / 2;
+            let top = (client.bottom / 9).min(px(90));
+            let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
+            SetWindowPos(
+                self.backdrop,
+                HWND_TOP,
+                left,
+                top,
+                width,
+                px(FIELD_HEIGHT),
+                flags,
+            );
+            SetWindowPos(
+                self.edit,
+                HWND_TOP,
+                left + px(18),
+                top + px(12),
+                (width - px(36)).max(1),
+                px(29),
+                flags,
+            );
+            SetWindowPos(
+                self.status,
+                HWND_TOP,
+                left + px(18),
+                top + px(43),
+                (width - px(36)).max(1),
+                px(22),
+                flags,
+            );
+        }
+    }
+
+    fn update_panel(&self) {
+        let tabs = self.mode.get().is_some();
+        let visible = tabs
+            || (self.field_open.get()
+                && self.mode.get().is_none()
+                && self.trail.borrow().len() > 1);
+        unsafe {
+            let mut client = RECT::default();
+            GetClientRect(self.parent, &mut client);
+            if !visible {
+                if IsWindowVisible(self.panel) != 0 {
+                    ShowWindow(self.panel, SW_HIDE);
+                }
+                self.update_field(client);
+                return;
+            }
+            let px = |value| physical(value, self.dpi.get());
+            let height = if tabs {
+                (client.bottom - px(170)).max(client.bottom / 3)
+            } else {
+                px(118).min(client.bottom)
+            };
+            let top = client.bottom - height;
+            let width = if tabs {
+                client.right
+            } else {
+                (client.right - px(36)).max(1).min(px(920))
+            };
+            SetWindowPos(
+                self.panel,
+                HWND_TOP,
+                (client.right - width) / 2,
+                top,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.panel, std::ptr::null(), 0);
+            self.update_field(client);
+        }
+    }
+
+    fn panel_rows(
+        &self,
+        height: i32,
+        count: usize,
+        selected: usize,
+        logical_height: i32,
+    ) -> (i32, usize, usize) {
+        let row_height = physical(logical_height, self.dpi.get()).max(1);
+        let visible = (height / row_height).max(1) as usize;
+        let first = selected
+            .saturating_sub(visible / 2)
+            .min(count.saturating_sub(visible));
+        (row_height, first, visible)
+    }
+
+    fn selected_row(&self) -> usize {
+        unsafe { SendMessageW(self.list, CB_GETCURSEL, 0, 0) }.max(0) as usize
+    }
+
+    fn preview_input(&self, text: &str) {
+        let mode = text
+            .trim_start()
+            .chars()
+            .next()
+            .filter(|prefix| matches!(prefix, '@' | '#'))
+            .or_else(|| {
+                let input = text.trim();
+                (input.chars().count() >= 2
+                    && !input.contains("://")
+                    && !input.starts_with('/')
+                    && input.chars().any(char::is_alphabetic))
+                .then_some('~')
+            });
+        if let Some(prefix) = mode {
+            self.mode.set(Some(prefix));
+            self.tab_details.borrow_mut().clear();
+            self.replace_list([], []);
+            self.show_status(if prefix == '@' {
+                "Tabs suchen …"
+            } else if prefix == '#' {
+                "Lesezeichen suchen …"
+            } else {
+                "Verlauf durchsuchen …"
+            });
+            (self.send)(format!("preview:{text}"));
+        } else if self.mode.get().is_some() {
+            self.show_tabs();
+        }
+        self.update_panel();
+    }
+
     fn open_field(&self) {
+        self.field_open.set(true);
         if self.mode.get().is_some() {
             self.show_tabs();
         }
         self.set_edit("");
+        self.update_panel();
         unsafe {
             SetFocus(self.edit);
         }
         (self.send)("hints".into());
-    }
-
-    fn next_control(&self, current: HWND, backwards: bool) {
-        if let Some(position) = self
-            .focus_order
-            .iter()
-            .position(|&control| control == current)
-        {
-            let count = self.focus_order.len();
-            let next = if backwards {
-                (position + count - 1) % count
-            } else {
-                (position + 1) % count
-            };
-            unsafe {
-                SetFocus(self.focus_order[next]);
-            }
-        }
     }
 
     fn set_edit(&self, text: &str) {
@@ -348,33 +530,92 @@ impl State {
         self.updating.set(false);
     }
 
-    fn replace_list(&self, labels: Vec<String>, choices: impl IntoIterator<Item = String>) {
+    fn show_status(&self, text: &str) {
+        if *self.shown_status.borrow() != text {
+            *self.shown_status.borrow_mut() = text.to_owned();
+            set_text(self.status, text);
+        }
+    }
+
+    fn update_labels(&self, labels: &[&str]) {
+        let (start, end_old, end_new) = {
+            let previous = self.labels.borrow();
+            let start = previous
+                .iter()
+                .zip(labels)
+                .take_while(|(a, b)| a.as_str() == **b)
+                .count();
+            if start == previous.len() && start == labels.len() {
+                return;
+            }
+            let end = previous[start..]
+                .iter()
+                .rev()
+                .zip(labels[start..].iter().rev())
+                .take_while(|(a, b)| a.as_str() == **b)
+                .count();
+            (start, previous.len() - end, labels.len() - end)
+        };
+        self.labels.borrow_mut().splice(
+            start..end_old,
+            labels[start..end_new].iter().map(|s| (*s).to_owned()),
+        );
+        if self.mode.get().is_some() {
+            return;
+        }
+        unsafe {
+            SendMessageW(self.list, WM_SETREDRAW, 0, 0);
+            for _ in start..end_old {
+                SendMessageW(self.list, CB_DELETESTRING, start, 0);
+            }
+            for (index, label) in labels[start..end_new].iter().enumerate() {
+                SendMessageW(
+                    self.list,
+                    CB_INSERTSTRING,
+                    start + index,
+                    wide(label).as_ptr() as isize,
+                );
+            }
+            SendMessageW(self.list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(self.list, std::ptr::null(), 1);
+        }
+    }
+
+    fn replace_list<'a>(
+        &self,
+        labels: impl IntoIterator<Item = &'a str>,
+        choices: impl IntoIterator<Item = String>,
+    ) {
         *self.choices.borrow_mut() = choices.into_iter().collect();
         unsafe {
             SendMessageW(self.list, WM_SETREDRAW, 0, 0);
             SendMessageW(self.list, CB_RESETCONTENT, 0, 0);
             for label in labels {
-                SendMessageW(self.list, CB_ADDSTRING, 0, wide(&label).as_ptr() as isize);
+                SendMessageW(self.list, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
             }
             SendMessageW(self.list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(self.list, std::ptr::null(), 1);
         }
         select(self.list, 0);
     }
 
     fn show_tabs(&self) {
-        self.mode.set(None);
-        let labels = self.labels.borrow().clone();
-        let count = labels.len();
-        self.replace_list(labels, (0..count).map(|i| format!("tab:{i}")));
+        if self.mode.replace(None).is_some() {
+            let labels = self.labels.borrow();
+            self.replace_list(labels.iter().map(String::as_str), []);
+            self.show_status(&self.browser_status.borrow());
+        }
         select(self.list, self.active.get());
+        self.update_panel();
     }
 
     fn selected(&self) -> Option<String> {
-        let index = unsafe { SendMessageW(self.list, CB_GETCURSEL, 0, 0) };
-        self.choices
-            .borrow()
-            .get(usize::try_from(index).ok()?)
-            .cloned()
+        let index = usize::try_from(unsafe { SendMessageW(self.list, CB_GETCURSEL, 0, 0) }).ok()?;
+        if self.mode.get().is_none() {
+            Some(format!("tab:{index}"))
+        } else {
+            self.choices.borrow().get(index).cloned()
+        }
     }
 }
 
@@ -383,6 +624,234 @@ fn wide(text: &str) -> Vec<u16> {
         .filter(|&unit| unit != 0)
         .chain([0])
         .collect()
+}
+
+unsafe extern "system" fn panel_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _: usize,
+    data: usize,
+) -> LRESULT {
+    let state = unsafe { &*(data as *const State) };
+    let tabs = state.mode.get().is_some();
+    let px = |value| physical(value, state.dpi.get());
+    if msg == WM_NCHITTEST {
+        return if tabs {
+            HTCLIENT as LRESULT
+        } else {
+            HTTRANSPARENT as LRESULT
+        };
+    }
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as LRESULT;
+    }
+    if msg == WM_PAINT || (tabs && msg == WM_LBUTTONUP) {
+        let mut area = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut area) };
+        let tab_rows = state.tab_details.borrow();
+        let trail = state.trail.borrow();
+        let selected = if tabs {
+            state.selected_row()
+        } else {
+            trail.iter().position(|row| row.1).unwrap_or(0)
+        };
+        let count = if tabs { tab_rows.len() } else { trail.len() };
+        let columns = (area.right / px(235).max(1)).max(1) as usize;
+        let (height, first, visible) = state.panel_rows(
+            area.bottom,
+            count.div_ceil(columns),
+            selected / columns,
+            if tabs { 96 } else { 104 },
+        );
+        let cell_width = area.right / columns as i32;
+        if msg == WM_LBUTTONUP {
+            let row = ((lp >> 16) as i16 as i32 / height).max(0) as usize;
+            let column = ((lp as i16 as i32) / cell_width.max(1)).max(0) as usize;
+            let index = (first + row) * columns + column;
+            let command = (row < visible && column < columns)
+                .then(|| state.choices.borrow().get(index).cloned())
+                .flatten();
+            drop(tab_rows);
+            drop(trail);
+            if let Some(command) = command {
+                state.field_open.set(false);
+                state.show_tabs();
+                (state.send)(command);
+                (state.send)("page-focus".into());
+            }
+            return 0;
+        }
+
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let brush = GetStockObject(DC_BRUSH);
+            let fill = |rect: &RECT, color| {
+                SetDCBrushColor(dc, color);
+                FillRect(dc, rect, brush);
+            };
+            let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+            let old = SelectObject(dc, font as _);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let text = |value: &str, x, right, top, bottom, color| {
+                let mut rect = RECT {
+                    left: x,
+                    top,
+                    right,
+                    bottom,
+                };
+                let value = wide(value);
+                SetTextColor(dc, color);
+                DrawTextW(
+                    dc,
+                    value.as_ptr(),
+                    value.len() as i32 - 1,
+                    &mut rect,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            };
+            fill(&area, 0x00280d0f);
+            if tabs && count == 0 {
+                text(
+                    "Keine Treffer",
+                    px(14),
+                    area.right - px(10),
+                    0,
+                    px(40),
+                    0x00d9b0b3,
+                );
+            }
+            if tabs {
+                for index in first * columns..((first + visible) * columns).min(count) {
+                    let top = (index / columns - first) as i32 * height + px(8);
+                    let left = (index % columns) as i32 * cell_width + px(8);
+                    let right = left + cell_width - px(16);
+                    let card = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom: top + height - px(16),
+                    };
+                    fill(
+                        &card,
+                        if index == selected {
+                            0x006b2d33
+                        } else {
+                            0x0045171b
+                        },
+                    );
+                    let (tab, title, url, group) = &tab_rows[index];
+                    let is_tab = state.mode.get() == Some('@');
+                    let active = is_tab && *tab == state.active.get();
+                    let accent = 0x00d2ff4d;
+                    let group_color = [0x00ff5c7b, 0x00ffb43d, accent, 0x00708bff];
+                    if *group != 0 {
+                        fill(
+                            &RECT {
+                                right: left + px(4),
+                                ..card
+                            },
+                            group_color[(*group as usize - 1) % group_color.len()],
+                        );
+                    }
+                    if active {
+                        fill(
+                            &RECT {
+                                bottom: top + px(3),
+                                ..card
+                            },
+                            accent,
+                        );
+                    }
+                    if is_tab {
+                        let label = if *group != 0 {
+                            format!(
+                                "Gruppe {group}  ·  {}",
+                                if active { "Aktiv" } else { "Schläft" }
+                            )
+                        } else if active {
+                            "Aktiv".into()
+                        } else {
+                            "Schläft".into()
+                        };
+                        let color = if active {
+                            accent
+                        } else if *group != 0 {
+                            group_color[(*group as usize - 1) % group_color.len()]
+                        } else {
+                            0x00d9b0b3
+                        };
+                        text(
+                            &label,
+                            left + px(12),
+                            right - px(8),
+                            top + px(5),
+                            top + px(25),
+                            color,
+                        );
+                    }
+                    text(
+                        title,
+                        left + px(12),
+                        right - px(8),
+                        top + px(if is_tab { 26 } else { 9 }),
+                        top + px(if is_tab { 52 } else { 42 }),
+                        0x00faffea,
+                    );
+                    text(
+                        url,
+                        left + px(12),
+                        right - px(8),
+                        top + px(if is_tab { 52 } else { 42 }),
+                        card.bottom,
+                        0x00d9b0b3,
+                    );
+                }
+            } else {
+                let first = selected
+                    .saturating_sub(columns / 2)
+                    .min(count.saturating_sub(columns));
+                for (column, (depth, current, title)) in
+                    trail.iter().skip(first).take(columns).enumerate()
+                {
+                    let left = column as i32 * cell_width + px(8);
+                    let right = left + cell_width - px(16);
+                    let top = px(15 + (depth.min(&3) * 12) as i32);
+                    let card = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom: top + px(47),
+                    };
+                    fill(&card, if *current { 0x006b2d33 } else { 0x0045171b });
+                    text(
+                        title,
+                        left + px(9),
+                        right - px(6),
+                        top,
+                        card.bottom,
+                        0x00faffea,
+                    );
+                }
+                text(
+                    "← → Verlauf    ↑ ↓ Abzweig",
+                    px(12),
+                    area.right - px(12),
+                    px(91),
+                    area.bottom,
+                    0x00d9b0b3,
+                );
+            }
+            if !old.is_null() {
+                SelectObject(dc, old);
+            }
+            EndPaint(hwnd, &paint);
+        }
+        return 0;
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
 fn set_text(hwnd: HWND, text: &str) {
@@ -400,7 +869,9 @@ fn edit_text(hwnd: HWND) -> String {
 
 fn select(hwnd: HWND, index: usize) {
     unsafe {
-        SendMessageW(hwnd, CB_SETCURSEL, index, 0);
+        if SendMessageW(hwnd, CB_GETCURSEL, 0, 0) != index as isize {
+            SendMessageW(hwnd, CB_SETCURSEL, index, 0);
+        }
     }
 }
 
@@ -413,25 +884,24 @@ unsafe extern "system" fn parent_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
+    if (msg == WM_CTLCOLORSTATIC && (lp as HWND == state.backdrop || lp as HWND == state.status))
+        || (msg == WM_CTLCOLOREDIT && lp as HWND == state.edit)
+    {
+        unsafe {
+            let dc = wp as HDC;
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0x00faffea);
+            SetDCBrushColor(dc, 0x0045171b);
+            return GetStockObject(DC_BRUSH) as LRESULT;
+        }
+    }
     if msg == WM_COMMAND && lp != 0 {
         let id = wp as u16;
         let event = (wp >> 16) as u16;
         if id == EDIT && event == EN_CHANGE as u16 && lp as HWND == state.edit {
             if !state.updating.get() {
                 let text = edit_text(state.edit);
-                let mode = text
-                    .trim_start()
-                    .chars()
-                    .next()
-                    .filter(|prefix| matches!(prefix, '@' | '#'));
-                if mode.is_some() {
-                    state.mode.set(mode);
-                    state.replace_list(Vec::new(), []);
-                    (state.send)(format!("preview:{text}"));
-                } else if state.mode.get().is_some() {
-                    state.show_tabs();
-                    set_text(state.status, "");
-                }
+                state.preview_input(&text);
             }
             return 0;
         }
@@ -444,7 +914,16 @@ unsafe extern "system" fn parent_proc(
         }
         if event == BN_CLICKED as u16 {
             if let Some(&(_, _, command)) = BUTTONS.iter().find(|&&(button, _, _)| id == button) {
-                (state.send)(command.into());
+                if matches!(command, "@" | "#") {
+                    state.set_edit(command);
+                    unsafe {
+                        SetFocus(state.edit);
+                        SendMessageW(state.edit, EM_SETSEL, 1, 1);
+                    }
+                    state.preview_input(command);
+                } else {
+                    (state.send)(command.into());
+                }
                 return 0;
             }
         }
@@ -464,7 +943,9 @@ unsafe extern "system" fn control_proc(
     if msg == WM_KEYDOWN {
         let key = wp as u16;
         if key == VK_TAB {
-            state.next_control(hwnd, unsafe { GetKeyState(VK_SHIFT.into()) < 0 });
+            if state.mode.get() != Some('@') {
+                state.open_tabs();
+            }
             return 0;
         }
         if key == VK_F6 {
@@ -519,19 +1000,25 @@ unsafe extern "system" fn control_proc(
             }
             return 0;
         }
-        if matches!(key, VK_UP | VK_DOWN) && state.mode.get().is_some() {
+        let grid_direction = matches!(key, VK_UP | VK_DOWN)
+            || (matches!(key, VK_LEFT | VK_RIGHT)
+                && matches!(edit_text(state.edit).trim(), "@" | "#"));
+        if grid_direction && state.mode.get().is_some() {
             let n = state.choices.borrow().len();
             if n > 0 {
+                let mut area = RECT::default();
+                unsafe { GetClientRect(state.panel, &mut area) };
+                let columns = (area.right / physical(235, state.dpi.get()).max(1)).max(1) as usize;
                 let current =
                     unsafe { SendMessageW(state.list, CB_GETCURSEL, 0, 0) }.max(0) as usize;
-                select(
-                    state.list,
-                    if key == VK_UP {
-                        current.saturating_sub(1)
-                    } else {
-                        (current + 1).min(n - 1)
-                    },
-                );
+                let target = match key {
+                    VK_UP => current.saturating_sub(columns),
+                    VK_DOWN => (current + columns).min(n - 1),
+                    VK_LEFT => current.saturating_sub(1),
+                    _ => (current + 1).min(n - 1),
+                };
+                select(state.list, target);
+                state.update_panel();
             }
             return 0;
         }
@@ -577,6 +1064,7 @@ impl Drop for NativeToolbar {
                 RemoveWindowSubclass(control, Some(control_proc), 1);
             }
             RemoveWindowSubclass(self.parent, Some(parent_proc), 1);
+            RemoveWindowSubclass(self.state.panel, Some(panel_proc), 1);
         }
         drop(Controls(std::mem::take(&mut self.controls)));
         let font = self.font.get();

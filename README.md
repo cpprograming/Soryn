@@ -17,27 +17,36 @@ Der Windows-Build braucht keinen separaten Engine-Checkout. Soryn startet
 standardmäßig mit der nativen Rust-Leiste. Mit `--web-ui` lässt sich für
 Vergleichstests weiterhin die bisherige WebView-Leiste starten.
 
-In der nativen Leiste wechselt Tab oder Umschalt+Tab zwischen den
-Steuerelementen. F6 wechselt zwischen Leiste und Seite. Strg+L öffnet das
-Feld, Strg+T einen neuen Tab und Strg+W schließt den aktiven Tab.
-
 ## Bedienung
 
-Die **Leertaste** öffnet Soryns gemeinsames Feld zum Navigieren, Suchen
-und Ausführen von Befehlen. In Eingabefeldern auf Webseiten bleibt sie
-ein Leerzeichen. Das Feld ist auch per Klick oder mit **Strg+L** erreichbar.
+Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Mit
+**Leertaste**, **Strg+L** oder **F6** öffnet sich das gemeinsame Feld
+für Adressen, Suchen, Linknummern und Befehle. In Eingabefeldern auf
+Webseiten behält die Leertaste ihre normale Funktion. **Esc** oder
+**F6** kehrt von Soryns Feld zur Webseite zurück.
 
-Bei leerem Feld gehen **← / →** in der Verlaufsspur zurück oder vor.
-**↑ / ↓** wechseln zwischen Abzweigungen. **Esc** kehrt zur Seite zurück.
-`/hilfe` zeigt die Kurzbefehle. Mit **+** kommt ein Tab hinzu, mit **×** wird
-der aktuelle Tab geschlossen.
-Mit `@Suchbegriff` filtert das Feld offene Tabs nach Titel oder Adresse.
-Mit ↑ und ↓ wird ein Treffer gewählt, mit Enter geöffnet.
-Beim Öffnen des Felds markiert Soryn bis zu 30 sichtbare Links.
-Eine Linknummer und Enter öffnen das Ziel.
-Mit dem Stern oder `/merken` lässt sich die Seite als Lesezeichen
-speichern oder entfernen. `#Suchbegriff` sucht in Titeln und Adressen
-der Lesezeichen. ↑, ↓ und Enter bedienen die Treffer wie bei Tabs.
+**Tab** von der Lesefläche öffnet die Kartenansicht der Tabs. In
+Webformularen und auf fokussierten Bedienelementen bleibt Tab für
+die Webseite verfügbar. **Strg+T** öffnet einen neuen Tab,
+**Strg+W** schließt den aktiven Tab. Im Feld filtert `@Suchbegriff`
+die Tabs nach Titel oder Adresse. Die Pfeiltasten wählen eine Karte,
+Enter oder ein Klick öffnet sie.
+
+Sobald der aktive Tab mehrere Stationen hat, erscheint bei offenem
+Feld unten die Verlaufsspur. Bei leerem Feld navigieren **← / →**
+in der Spur und **↑ / ↓** zwischen Abzweigungen. Die Leertaste
+nummeriert auch sichtbare Links. Eine Linknummer und Enter öffnen
+das Ziel. `/hilfe` zeigt die Kurzbefehle. `/merken` schaltet das
+Lesezeichen der aktuellen Seite um, `#Suchbegriff` sucht Lesezeichen.
+
+Die rechte Maustaste kurz halten, dann in Richtung einer Aktion ziehen
+und loslassen. Das Mausrad bietet Zurück, Vor, Alle Tabs und Suchen.
+Über einem Link bietet es oben einen neuen Hintergrundtab, rechts
+„Für später“ in den Lesezeichen und unten eine Vorschau mit Linktitel
+und Zieladresse. Hintergrundtabs aus Links erhalten die Gruppenfarbe
+ihres Ursprungstabs. Auf den Karten stehen die Gruppennummer und der
+Zustand „Aktiv“ oder „Schläft“. Eingaben im gemeinsamen Feld zeigen passende
+Verlaufsstationen des aktiven Tabs als Treffer an.
 
 Soryn hält höchstens eine Webseite geladen. Beim Wechsel wird die alte
 Webansicht geschlossen. Beim Zurückwechseln lädt Soryn die URL neu.

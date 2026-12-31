@@ -21,6 +21,7 @@ pub struct Trail {
 }
 
 pub struct Line<'a> {
+    pub id: usize,
     pub url: &'a Url,
     pub title: Option<&'a str>,
     pub depth: usize,
@@ -141,6 +142,7 @@ impl Trail {
         while let Some((id, depth)) = todo.pop() {
             let station = &self.stations[id];
             lines.push(Line {
+                id,
                 url: &station.url,
                 title: station.title.as_deref(),
                 depth,
@@ -150,6 +152,17 @@ impl Trail {
             todo.extend(station.children.iter().rev().map(|&c| (c, depth + indent)));
         }
         lines
+    }
+
+    pub fn jump(&mut self, id: usize) -> bool {
+        if id >= self.stations.len() || id == self.current {
+            return false;
+        }
+        self.current = id;
+        if let Some(parent) = self.stations[id].parent {
+            self.stations[parent].last = Some(id);
+        }
+        true
     }
 }
 
