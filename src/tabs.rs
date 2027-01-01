@@ -34,6 +34,7 @@ pub fn now() -> u64 {
 pub struct Tabs {
     list: Vec<Tab>,
     active: usize,
+    closed: Vec<(usize, Tab, bool)>,
 }
 
 impl Default for Tabs {
@@ -41,6 +42,7 @@ impl Default for Tabs {
         Tabs {
             list: vec![Tab::new(Trail::default())],
             active: 0,
+            closed: Vec::new(),
         }
     }
 }
@@ -151,7 +153,12 @@ impl Tabs {
             return false;
         }
         let was_active = index == self.active;
-        self.list.remove(index);
+        let last = self.list.len() == 1;
+        let tab = self.list.remove(index);
+        if self.closed.len() == 20 {
+            self.closed.remove(0);
+        }
+        self.closed.push((index, tab, last));
         if self.list.is_empty() {
             self.list.push(Tab::new(Trail::default()));
         }
@@ -160,6 +167,23 @@ impl Tabs {
         }
         self.active = self.active.min(self.list.len() - 1);
         was_active
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    pub fn reopen(&mut self) -> bool {
+        let Some((index, tab, last)) = self.closed.pop() else {
+            return false;
+        };
+        if last && self.list.len() == 1 && self.list[0].trail.current_url().is_none() {
+            self.list.clear();
+        }
+        let index = index.min(self.list.len());
+        self.list.insert(index, tab);
+        self.active = index;
+        true
     }
 
     /// Passende Tabs: eine Zahl meint die Nummer, sonst müssen alle Wörter im
@@ -226,6 +250,7 @@ impl Tabs {
         (!list.is_empty()).then(|| Tabs {
             active: active.min(list.len() - 1),
             list,
+            closed: Vec::new(),
         })
     }
 }

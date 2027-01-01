@@ -1,5 +1,14 @@
 window.addEventListener('keydown', event => {
   if (!event.isTrusted || event.repeat || event.isComposing || event.defaultPrevented || !window.chrome?.webview) return;
+  if (window.sorynNative && event.ctrlKey && !event.altKey && !event.metaKey) {
+    const command = event.shiftKey && event.code === 'KeyT' ? 'reopen-tab'
+      : !event.shiftKey && event.code === 'KeyW' ? 'close-tab' : undefined;
+    if (command) {
+      event.preventDefault();
+      window.chrome.webview.postMessage(command);
+      return;
+    }
+  }
   const shortcut = event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'KeyL';
   const target = event.composedPath()[0];
   const interactive = !(target instanceof HTMLElement) || target.isContentEditable ||

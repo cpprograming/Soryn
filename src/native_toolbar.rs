@@ -371,6 +371,14 @@ impl NativeToolbar {
                 (*index, (*title).to_owned(), url, group)
             })
             .collect();
+        if prefix == "tab" && input.trim() == "@" {
+            if let Some(index) = hits
+                .iter()
+                .position(|(id, _)| *id == self.state.active.get())
+            {
+                select(self.state.list, index);
+            }
+        }
         let notice = if hits.is_empty() {
             "Keine Treffer".into()
         } else {
@@ -745,20 +753,55 @@ unsafe extern "system" fn panel_proc(
         };
         let count = if tabs { tab_rows.len() } else { trail.len() };
         let columns = (area.right / px(235).max(1)).max(1) as usize;
+        let grouped = state.mode.get() == Some('@');
+        let mut rows = Vec::new();
+        let mut start = 0;
+        while tabs && start < count {
+            let group = tab_rows[start].3;
+            let run = if grouped {
+                tab_rows[start..]
+                    .iter()
+                    .take_while(|entry| entry.3 == group)
+                    .count()
+            } else {
+                count - start
+            };
+            for offset in (0..run).step_by(columns) {
+                rows.push((
+                    start + offset,
+                    (start + offset + columns).min(start + run),
+                    (grouped && offset == 0).then_some(group),
+                ));
+            }
+            start += run;
+        }
+        let selected_row = rows
+            .iter()
+            .position(|&(start, end, _)| (start..end).contains(&selected))
+            .unwrap_or(0);
         let (height, first, visible) = state.panel_rows(
             area.bottom,
-            count.div_ceil(columns),
-            selected / columns,
-            if tabs { 96 } else { 104 },
+            rows.len(),
+            selected_row,
+            if grouped {
+                118
+            } else if tabs {
+                96
+            } else {
+                104
+            },
         );
         let cell_width = area.right / columns as i32;
         if msg == WM_LBUTTONUP {
             let row = ((lp >> 16) as i16 as i32 / height).max(0) as usize;
             let column = ((lp as i16 as i32) / cell_width.max(1)).max(0) as usize;
-            let index = (first + row) * columns + column;
-            let command = (row < visible && column < columns)
-                .then(|| state.choices.borrow().get(index).cloned())
-                .flatten();
+            let command = rows.get(first + row).and_then(|&(start, end, heading)| {
+                let y = (lp >> 16) as i16 as i32 % height;
+                let index = start + column;
+                (row < visible && index < end && (heading.is_none() || y >= px(25)))
+                    .then(|| state.choices.borrow().get(index).cloned())
+                    .flatten()
+            });
             drop(tab_rows);
             drop(trail);
             if let Some(command) = command {
@@ -810,90 +853,110 @@ unsafe extern "system" fn panel_proc(
                 );
             }
             if tabs {
-                for index in first * columns..((first + visible) * columns).min(count) {
-                    let top = (index / columns - first) as i32 * height + px(8);
-                    let left = (index % columns) as i32 * cell_width + px(8);
-                    let right = left + cell_width - px(16);
-                    let card = RECT {
-                        left,
-                        top,
-                        right,
-                        bottom: top + height - px(16),
-                    };
-                    fill(
-                        &card,
-                        if index == selected {
-                            0x006b2d33
+                for (row, &(start, end, heading)) in
+                    rows.iter().skip(first).take(visible).enumerate()
+                {
+                    let row_top = row as i32 * height;
+                    if let Some(group) = heading {
+                        let label = if group == 0 {
+                            "Einzelne Tabs".into()
                         } else {
-                            0x0045171b
-                        },
-                    );
-                    let (tab, title, url, group) = &tab_rows[index];
-                    let is_tab = state.mode.get() == Some('@');
-                    let active = is_tab && *tab == state.active.get();
-                    let accent = 0x00d2ff4d;
-                    let group_color = [0x00ff5c7b, 0x00ffb43d, accent, 0x00708bff];
-                    if *group != 0 {
-                        fill(
-                            &RECT {
-                                right: left + px(4),
-                                ..card
-                            },
-                            group_color[(*group as usize - 1) % group_color.len()],
-                        );
-                    }
-                    if active {
-                        fill(
-                            &RECT {
-                                bottom: top + px(3),
-                                ..card
-                            },
-                            accent,
-                        );
-                    }
-                    if is_tab {
-                        let label = if *group != 0 {
-                            format!(
-                                "Gruppe {group}  ·  {}",
-                                if active { "Aktiv" } else { "Schläft" }
-                            )
-                        } else if active {
-                            "Aktiv".into()
-                        } else {
-                            "Schläft".into()
-                        };
-                        let color = if active {
-                            accent
-                        } else if *group != 0 {
-                            group_color[(*group as usize - 1) % group_color.len()]
-                        } else {
-                            0x00d9b0b3
+                            format!("Gruppe {group}")
                         };
                         text(
                             &label,
-                            left + px(12),
-                            right - px(8),
-                            top + px(5),
-                            top + px(25),
-                            color,
+                            px(12),
+                            area.right - px(12),
+                            row_top,
+                            row_top + px(25),
+                            0x00d9b0b3,
                         );
                     }
-                    text(
-                        title,
-                        left + px(12),
-                        right - px(8),
-                        top + px(if is_tab { 26 } else { 9 }),
-                        top + px(if is_tab { 52 } else { 42 }),
-                        0x00faffea,
-                    );
-                    text(
-                        url,
-                        left + px(12),
-                        right - px(8),
-                        top + px(if is_tab { 52 } else { 42 }),
-                        card.bottom,
-                        0x00d9b0b3,
-                    );
+                    for index in start..end {
+                        let top = row_top + px(if grouped { 27 } else { 8 });
+                        let left = (index - start) as i32 * cell_width + px(8);
+                        let right = left + cell_width - px(16);
+                        let card = RECT {
+                            left,
+                            top,
+                            right,
+                            bottom: row_top + height - px(8),
+                        };
+                        fill(
+                            &card,
+                            if index == selected {
+                                0x006b2d33
+                            } else {
+                                0x0045171b
+                            },
+                        );
+                        let (tab, title, url, group) = &tab_rows[index];
+                        let is_tab = state.mode.get() == Some('@');
+                        let active = is_tab && *tab == state.active.get();
+                        let accent = 0x00d2ff4d;
+                        let group_color = [0x00ff5c7b, 0x00ffb43d, accent, 0x00708bff];
+                        if *group != 0 {
+                            fill(
+                                &RECT {
+                                    right: left + px(4),
+                                    ..card
+                                },
+                                group_color[(*group as usize - 1) % group_color.len()],
+                            );
+                        }
+                        if active {
+                            fill(
+                                &RECT {
+                                    bottom: top + px(3),
+                                    ..card
+                                },
+                                accent,
+                            );
+                        }
+                        if is_tab {
+                            let label = if *group != 0 {
+                                format!(
+                                    "Gruppe {group}  ·  {}",
+                                    if active { "Aktiv" } else { "Schläft" }
+                                )
+                            } else if active {
+                                "Aktiv".into()
+                            } else {
+                                "Schläft".into()
+                            };
+                            let color = if active {
+                                accent
+                            } else if *group != 0 {
+                                group_color[(*group as usize - 1) % group_color.len()]
+                            } else {
+                                0x00d9b0b3
+                            };
+                            text(
+                                &label,
+                                left + px(12),
+                                right - px(8),
+                                top + px(5),
+                                top + px(25),
+                                color,
+                            );
+                        }
+                        text(
+                            title,
+                            left + px(12),
+                            right - px(8),
+                            top + px(if is_tab { 26 } else { 9 }),
+                            top + px(if is_tab { 52 } else { 42 }),
+                            0x00faffea,
+                        );
+                        text(
+                            url,
+                            left + px(12),
+                            right - px(8),
+                            top + px(if is_tab { 52 } else { 42 }),
+                            card.bottom,
+                            0x00d9b0b3,
+                        );
+                    }
                 }
             } else {
                 let first = selected
@@ -1120,6 +1183,14 @@ unsafe extern "system" fn control_proc(
             (state.send)("page-focus".into());
             return 0;
         }
+        if key == 0x54
+            && unsafe { GetKeyState(VK_CONTROL.into()) < 0 && GetKeyState(VK_SHIFT.into()) < 0 }
+        {
+            if lp & (1 << 30) == 0 {
+                (state.send)("reopen".into());
+            }
+            return 0;
+        }
         if unsafe { GetKeyState(VK_CONTROL.into()) < 0 && GetKeyState(VK_SHIFT.into()) >= 0 } {
             match key {
                 0x4c => {
@@ -1175,7 +1246,7 @@ unsafe extern "system" fn control_proc(
             if n > 0 {
                 let mut area = RECT::default();
                 unsafe { GetClientRect(state.panel, &mut area) };
-                let columns = if state.mode.get() == Some('~') {
+                let columns = if matches!(state.mode.get(), Some('~' | '@')) {
                     1
                 } else {
                     (area.right / physical(235, state.dpi.get()).max(1)).max(1) as usize

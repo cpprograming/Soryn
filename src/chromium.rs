@@ -485,6 +485,9 @@ impl Browser {
     }
 
     fn request_command(&mut self, command: &str) -> Result<(), String> {
+        if command == "reopen" && !self.tabs.can_reopen() {
+            return Ok(());
+        }
         if command == "recent" {
             let recent = (0..self.tabs.len())
                 .filter(|&index| index != self.tabs.active())
@@ -520,7 +523,14 @@ impl Browser {
         }
         if matches!(
             command,
-            "new" | "close" | "home" | "back" | "forward" | "branch-prev" | "branch-next"
+            "new"
+                | "close"
+                | "reopen"
+                | "home"
+                | "back"
+                | "forward"
+                | "branch-prev"
+                | "branch-next"
         ) || command.starts_with("open:")
             || command.starts_with("bookmark:")
             || command.starts_with("link:")
@@ -533,7 +543,7 @@ impl Browser {
 
     fn check_command(&mut self, command: &str) -> Result<(), String> {
         let changes_tab = match command {
-            "new" | "close" | "home" => true,
+            "new" | "close" | "reopen" | "home" => true,
             _ => command
                 .strip_prefix("tab:")
                 .and_then(|index| index.parse::<usize>().ok())
@@ -630,6 +640,14 @@ impl Browser {
                 }
                 "close" => {
                     self.tabs.close(self.tabs.active());
+                }
+                "reopen" => {
+                    if !self.tabs.reopen() {
+                        return Ok(());
+                    }
+                    if let Toolbar::Native(toolbar) = &self.toolbar {
+                        toolbar.close_field();
+                    }
                 }
                 "back" => {
                     if self.tabs.trail_mut().step(Step::Back).is_none() {
@@ -1108,6 +1126,10 @@ fn attach_page_shortcut(
                             Some(Message::FocusField(generation))
                         } else if text == "focus-tabs" {
                             Some(Message::FocusTabs(generation))
+                        } else if text == "reopen-tab" {
+                            Some(Message::NativeCommand(generation, "reopen"))
+                        } else if text == "close-tab" {
+                            Some(Message::NativeCommand(generation, "close"))
                         } else if text == "dismiss-field" {
                             Some(Message::NativeCommand(generation, "hide-hints"))
                         } else if text == "back" {
@@ -1168,6 +1190,7 @@ fn attach_native_accelerators(
             let message = match (key, ctrl, shift) {
                 (0x4c, true, false) => Message::FocusField(generation),
                 (0x54, true, false) => Message::NativeCommand(generation, "new"),
+                (0x54, true, true) => Message::NativeCommand(generation, "reopen"),
                 (0x57, true, false) => Message::NativeCommand(generation, "close"),
                 (key, false, false) if key == u32::from(VK_F6) => Message::FocusField(generation),
                 _ => return Ok(()),

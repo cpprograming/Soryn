@@ -32,7 +32,10 @@ Webseiten behält die Leertaste ihre normale Funktion. **Esc** oder
 **Tab** von der Lesefläche öffnet die Kartenansicht der Tabs. In
 Webformularen und auf fokussierten Bedienelementen bleibt Tab für
 die Webseite verfügbar. **Strg+T** öffnet einen neuen Tab,
-**Strg+W** schließt den aktiven Tab. Im Feld filtert `@Suchbegriff`
+**Strg+W** schließt den aktiven Tab und **Strg+Umschalt+T** öffnet
+den zuletzt geschlossenen Tab dieser Sitzung erneut. Die Kartenansicht
+beginnt beim aktiven Tab und zeigt zusammengehörige Karten unter
+Gruppenüberschriften. Im Feld filtert `@Suchbegriff`
 die Tabs nach Titel oder Adresse. Die Pfeiltasten wählen eine Karte,
 Enter oder ein Klick öffnet sie.
 
