@@ -105,3 +105,7 @@ Der frühere Noryx-Browser bleibt in der Git-Historie erhalten
 ([Stand vor dem Chromium-Umbau](https://github.com/cpprograming/Soryn/tree/28dc17f)).
 Den lokalen Ressourcenvergleich beschreibt
 [der Chromium-Benchmark](bench/chromium/README.md).
+
+## Lizenz
+
+Der offizielle Build darf kostenlos genutzt werden. Die [Nutzungs- und Vertriebsbedingungen](LICENSE.md) regeln die unveränderte Weitergabe durch freigegebene Kanäle und die Nutzung von UI-Code, Design, Name und Logo.
