@@ -6,13 +6,13 @@ use std::{
 };
 use tao::{platform::windows::WindowExtWindows, window::Window};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
-        InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetDCBrushColor,
-        SetDCPenColor, SetTextColor, DC_BRUSH, DC_PEN, DEFAULT_GUI_FONT, DT_CENTER,
-        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, NULL_PEN, PAINTSTRUCT,
-        TRANSPARENT,
+        BeginPaint, CreateFontW, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+        GetStockObject, InvalidateRect, PolyBezier, Polygon, RoundRect, SelectObject, SetBkMode,
+        SetDCBrushColor, SetDCPenColor, SetTextColor, DC_BRUSH, DC_PEN, DEFAULT_GUI_FONT,
+        DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, NULL_PEN,
+        PAINTSTRUCT, TRANSPARENT,
     },
     UI::{
         Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, ODS_FOCUS, ODS_SELECTED},
@@ -31,6 +31,10 @@ const MARK: u16 = 106;
 const HOME: u16 = 112;
 const TAB_BUTTON: u16 = 113;
 const FIELD_HEIGHT: i32 = 72;
+const STATIC_OWNERDRAW: u32 = 13;
+const FIELD_FRAME: u16 = 116;
+const HEADER_FRAME: u16 = 115;
+const BRAND_MARK: u16 = 114;
 const BUTTONS: &[(u16, &str, &str)] = &[
     (103, "Suchmaschine", "search-picker"),
     (104, "→", "forward"),
@@ -47,6 +51,7 @@ pub struct NativeToolbar {
     state: Box<State>,
     controls: Vec<HWND>,
     font: Cell<HFONT>,
+    brand_font: Cell<HFONT>,
     font_height: Cell<i32>,
     layout: Cell<Option<(u32, u64)>>,
     marked: Cell<bool>,
@@ -58,6 +63,9 @@ struct State {
     status: HWND,
     backdrop: HWND,
     start_actions: [HWND; 4],
+    start_rail: HWND,
+    brand: HWND,
+    header: HWND,
     home: HWND,
     tab_button: HWND,
     panel: HWND,
@@ -81,7 +89,6 @@ struct State {
 struct TrailCard {
     id: usize,
     parent: Option<usize>,
-    depth: usize,
     current: bool,
     title: String,
 }
@@ -139,7 +146,7 @@ impl NativeToolbar {
             create("BUTTON", label, id, WS_TABSTOP | style as u32)?;
         }
 
-        let backdrop = create("STATIC", "", 0, 0)?;
+        let backdrop = create("STATIC", "", FIELD_FRAME, STATIC_OWNERDRAW)?;
         let panel = create("STATIC", "", 111, 0)?;
         let home = create(
             "BUTTON",
@@ -166,12 +173,18 @@ impl NativeToolbar {
             );
         }
 
+        let start_rail = create("STATIC", "", 0, 0)?;
+        let brand = create("STATIC", "Soryn", BRAND_MARK, STATIC_OWNERDRAW)?;
+        let header = create("STATIC", "", HEADER_FRAME, STATIC_OWNERDRAW)?;
         let state = Box::new(State {
             edit,
             list,
             status,
             backdrop,
             start_actions: [handles.0[7], handles.0[9], handles.0[10], handles.0[3]],
+            start_rail,
+            brand,
+            header,
             home,
             tab_button,
             panel,
@@ -224,6 +237,7 @@ impl NativeToolbar {
             state,
             controls: std::mem::take(&mut handles.0),
             font: Cell::new(null_mut()),
+            brand_font: Cell::new(null_mut()),
             font_height: Cell::new(0),
             layout: Cell::new(None),
             marked: Cell::new(false),
@@ -278,6 +292,31 @@ impl NativeToolbar {
                 SendMessageW(control, WM_SETFONT, font as usize, 1);
             }
         }
+        let brand_font = unsafe {
+            CreateFontW(
+                -height * 7 / 2,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Segoe UI").as_ptr(),
+            )
+        };
+        if !brand_font.is_null() {
+            unsafe { SendMessageW(self.state.brand, WM_SETFONT, brand_font as usize, 1) };
+            let previous = self.brand_font.replace(brand_font);
+            if !previous.is_null() {
+                unsafe { DeleteObject(previous as _) };
+            }
+        }
         let previous = self.font.replace(font);
         self.font_height.set(height);
         if !previous.is_null() {
@@ -293,6 +332,10 @@ impl NativeToolbar {
 
     pub fn open_tabs(&self) {
         self.state.open_tabs();
+    }
+
+    pub fn tab_query(&self) -> Option<String> {
+        (self.state.mode.get() == Some('@')).then(|| edit_text(self.state.edit))
     }
 
     pub fn raise(&self) {
@@ -317,7 +360,6 @@ impl NativeToolbar {
                 .map(|line| TrailCard {
                     id: line.id,
                     parent: line.parent,
-                    depth: line.depth,
                     current: line.current,
                     title: line.title.unwrap_or(line.url.as_str()).to_owned(),
                 })
@@ -394,7 +436,9 @@ impl NativeToolbar {
                 select(self.state.list, index);
             }
         }
-        let notice = if hits.is_empty() {
+        let notice = if prefix == "tab" && input.trim() == "@" {
+            format!("Tabs · {} offen", hits.len())
+        } else if hits.is_empty() {
             "Keine Treffer".into()
         } else {
             format!("{} Treffer", hits.len())
@@ -461,75 +505,139 @@ impl State {
         }
     }
 
-    fn update_field(&self, client: RECT) {
+    fn is_start(&self) -> bool {
         let address = self.address.borrow();
-        let start = self.field_open.get()
+        self.field_open.get()
             && self.mode.get().is_none()
             && (address.is_empty() || address.as_str() == "about:blank")
-            && edit_text(self.edit).is_empty();
-        drop(address);
+            && edit_text(self.edit).is_empty()
+    }
+
+    fn update_field(&self, client: RECT) {
+        let start = self.is_start();
+        let px = |value| physical(value, self.dpi.get());
+        let rail = self.navigation_width(client.right, start);
         unsafe {
-            if !start {
-                for control in self.start_actions {
+            if !start && rail == 0 {
+                for control in self
+                    .start_actions
+                    .into_iter()
+                    .chain([self.start_rail, self.brand])
+                {
                     if IsWindowVisible(control) != 0 {
                         ShowWindow(control, SW_HIDE);
                     }
                 }
             }
             if !self.field_open.get() {
-                for control in [self.edit, self.status, self.backdrop] {
+                for control in [self.edit, self.status, self.backdrop, self.header] {
                     if IsWindowVisible(control) != 0 {
                         ShowWindow(control, SW_HIDE);
                     }
                 }
                 return;
             }
-            let px = |value| physical(value, self.dpi.get());
-            let width = (client.right - px(36)).min(px(760)).max(1);
-            let left = (client.right - width) / 2;
-            let top = (client.bottom / 9).clamp(px(45), px(90));
+            let width = (client.right - rail - px(52))
+                .min(px(if start { 690 } else { 760 }))
+                .max(1);
+            let left = rail + (client.right - rail - width) / 2;
+            let top = if start {
+                (client.bottom * 2 / 5).clamp(px(105), px(275))
+            } else {
+                (client.bottom / 9).clamp(px(45), px(90))
+            };
             let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
+            let header = if self.mode.get() == Some('@') {
+                "Tabs"
+            } else if start {
+                "Startseite"
+            } else {
+                "Suche"
+            };
+            if edit_text(self.header) != header {
+                set_text(self.header, header);
+            }
+            SetWindowPos(self.header, HWND_TOP, 0, 0, client.right, px(44), flags);
             SetWindowPos(
                 self.backdrop,
                 HWND_TOP,
                 left,
                 top,
                 width,
-                px(if start { 112 } else { FIELD_HEIGHT }),
+                px(FIELD_HEIGHT),
                 flags,
             );
             SetWindowPos(
                 self.edit,
                 HWND_TOP,
-                left + px(18),
+                left + px(47),
                 top + px(12),
-                (width - px(36)).max(1),
+                (width - px(62)).max(1),
                 px(29),
                 flags,
             );
             SetWindowPos(
                 self.status,
                 HWND_TOP,
-                left + px(18),
+                left + px(47),
                 top + px(43),
-                (width - px(36)).max(1),
+                (width - px(62)).max(1),
                 px(22),
                 flags,
             );
             if start {
-                let cell = (width - px(36)) / self.start_actions.len() as i32;
-                for (index, control) in self.start_actions.into_iter().enumerate() {
+                if self.browser_status.borrow().is_empty() {
+                    self.show_status("Adresse oder Suche");
+                }
+                SetWindowPos(
+                    self.brand,
+                    HWND_TOP,
+                    left,
+                    top - px(72),
+                    width,
+                    px(55),
+                    flags,
+                );
+            } else {
+                ShowWindow(self.brand, SW_HIDE);
+            }
+            if start || rail > 0 {
+                if rail > 0 {
                     SetWindowPos(
-                        control,
+                        self.start_rail,
                         HWND_TOP,
-                        left + px(18) + index as i32 * cell,
-                        top + px(72),
-                        (cell - px(6)).max(1),
-                        px(29),
+                        0,
+                        px(44),
+                        rail,
+                        (client.bottom - px(44)).max(1),
                         flags,
                     );
+                } else {
+                    ShowWindow(self.start_rail, SW_HIDE);
+                }
+                let cell = (width - px(36)) / self.start_actions.len() as i32;
+                for (index, control) in self.start_actions.into_iter().enumerate() {
+                    let (x, y, button_width) = if rail > 0 {
+                        (px(12), px(57 + index as i32 * 39), rail - px(24))
+                    } else {
+                        (
+                            left + px(18) + index as i32 * cell,
+                            top + px(84),
+                            (cell - px(6)).max(1),
+                        )
+                    };
+                    SetWindowPos(control, HWND_TOP, x, y, button_width, px(29), flags);
                 }
             }
+        }
+    }
+
+    fn navigation_width(&self, width: i32, start: bool) -> i32 {
+        let px = |value| physical(value, self.dpi.get());
+        if self.field_open.get() && (start || self.mode.get() == Some('@')) && width >= px(700) {
+            px(182)
+        } else {
+            0
         }
     }
 
@@ -537,6 +645,7 @@ impl State {
         let tabs = self.mode.get().is_some();
         let visible = tabs
             || (self.field_open.get()
+                && !self.is_start()
                 && self.mode.get().is_none()
                 && self.trail.borrow().len() > 1);
         unsafe {
@@ -588,14 +697,18 @@ impl State {
             };
             let top = client.bottom - height;
             let width = if tabs {
-                client.right
+                client.right - self.navigation_width(client.right, false)
             } else {
                 (client.right - px(36)).max(1).min(px(920))
             };
             SetWindowPos(
                 self.panel,
                 HWND_TOP,
-                (client.right - width) / 2,
+                if tabs {
+                    client.right - width
+                } else {
+                    (client.right - width) / 2
+                },
                 top,
                 width,
                 height,
@@ -800,8 +913,14 @@ unsafe extern "system" fn panel_proc(
             trail.iter().position(|row| row.current).unwrap_or(0)
         };
         let count = if tabs { tab_rows.len() } else { trail.len() };
-        let columns = (area.right / px(235).max(1)).max(1) as usize;
         let grouped = state.mode.get() == Some('@');
+        let heading_width = if grouped {
+            px(160).min(area.right / 4)
+        } else {
+            0
+        };
+        let card_space = area.right - heading_width;
+        let columns = (card_space / px(if grouped { 175 } else { 235 }).max(1)).max(1) as usize;
         let mut rows = Vec::new();
         let mut start = 0;
         while tabs && start < count {
@@ -818,7 +937,7 @@ unsafe extern "system" fn panel_proc(
                 rows.push((
                     start + offset,
                     (start + offset + columns).min(start + run),
-                    (grouped && offset == 0).then_some(group),
+                    grouped.then_some(group),
                 ));
             }
             start += run;
@@ -832,26 +951,46 @@ unsafe extern "system" fn panel_proc(
             rows.len(),
             selected_row,
             if grouped {
-                118
+                58
             } else if tabs {
                 96
             } else {
                 104
             },
         );
-        let cell_width = area.right / columns as i32;
+        let cell_width = card_space / columns as i32;
         let trail_first = selected
             .saturating_sub(columns / 2)
             .min(count.saturating_sub(columns));
         let stations = &trail[trail_first.min(trail.len())..];
-        let trail_card = |column: usize, depth: usize| {
-            let left = column as i32 * cell_width + px(8);
-            let top = px(15 + (depth.min(3) * 12) as i32);
+        let stations = &stations[..stations.len().min(columns)];
+        let mut positions = Vec::<(usize, usize)>::with_capacity(stations.len());
+        for (index, station) in stations.iter().enumerate() {
+            let parent = stations[..index]
+                .iter()
+                .position(|node| Some(node.id) == station.parent);
+            let (mut level, lane) = parent.map_or((index, 0), |parent| {
+                let (level, lane) = positions[parent];
+                let siblings = stations[..index]
+                    .iter()
+                    .filter(|node| node.parent == station.parent)
+                    .count();
+                (level + 1, (lane + siblings).min(1))
+            });
+            while positions.contains(&(level, lane)) {
+                level += 1;
+            }
+            positions.push((level, lane));
+        }
+        let trail_card = |column: usize| {
+            let (level, lane) = positions[column];
+            let left = level as i32 * cell_width + px(13);
+            let top = px(9 + lane as i32 * 39);
             RECT {
                 left,
                 top,
-                right: left + cell_width - px(16),
-                bottom: top + px(47),
+                right: left + cell_width - px(29),
+                bottom: top + px(33),
             }
         };
         if msg == WM_LBUTTONUP {
@@ -864,7 +1003,7 @@ unsafe extern "system" fn panel_proc(
                         .take(columns)
                         .enumerate()
                         .find_map(|(column, entry)| {
-                            let card = trail_card(column, entry.depth);
+                            let card = trail_card(column);
                             (!entry.current
                                 && x >= card.left
                                 && x < card.right
@@ -879,17 +1018,35 @@ unsafe extern "system" fn panel_proc(
                 return 0;
             }
             let row = ((lp >> 16) as i16 as i32 / height).max(0) as usize;
-            let column = ((lp as i16 as i32) / cell_width.max(1)).max(0) as usize;
-            let command = rows.get(first + row).and_then(|&(start, end, heading)| {
+            let x = lp as i16 as i32 - heading_width;
+            let column = (x / cell_width.max(1)).max(0) as usize;
+            let command = rows.get(first + row).and_then(|&(start, end, _)| {
                 let y = (lp >> 16) as i16 as i32 % height;
+                let within_cell = x % cell_width.max(1);
                 let index = start + column;
-                (row < visible && index < end && (heading.is_none() || y >= px(25)))
-                    .then(|| state.choices.borrow().get(index).cloned())
-                    .flatten()
+                (row < visible
+                    && index < end
+                    && x >= 0
+                    && within_cell >= px(8)
+                    && within_cell < cell_width - px(8)
+                    && y >= px(8)
+                    && y < height - px(8))
+                .then(|| {
+                    if grouped && within_cell >= cell_width - px(36) {
+                        Some(format!("close-tab:{}", tab_rows[index].0))
+                    } else {
+                        state.choices.borrow().get(index).cloned()
+                    }
+                })
+                .flatten()
             });
             drop(tab_rows);
             drop(trail);
             if let Some(command) = command {
+                if command.starts_with("close-tab:") {
+                    (state.send)(command);
+                    return 0;
+                }
                 state.field_open.set(false);
                 state.show_tabs();
                 (state.send)(command);
@@ -902,9 +1059,24 @@ unsafe extern "system" fn panel_proc(
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut paint);
             let brush = GetStockObject(DC_BRUSH);
+            let previous_brush = SelectObject(dc, brush);
+            let previous_pen = SelectObject(dc, GetStockObject(NULL_PEN));
             let fill = |rect: &RECT, color| {
                 SetDCBrushColor(dc, color);
                 FillRect(dc, rect, brush);
+            };
+            let round = |rect: RECT, color| {
+                SetDCBrushColor(dc, color);
+                let radius = px(15);
+                RoundRect(
+                    dc,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    radius,
+                    radius,
+                );
             };
             let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
             let old = SelectObject(dc, font as _);
@@ -938,28 +1110,41 @@ unsafe extern "system" fn panel_proc(
                 );
             }
             if tabs {
+                let mut previous_group = None;
                 for (row, &(start, end, heading)) in
                     rows.iter().skip(first).take(visible).enumerate()
                 {
                     let row_top = row as i32 * height;
                     if let Some(group) = heading {
-                        let label = if group == 0 {
-                            "Einzelne Tabs".into()
-                        } else {
-                            format!("Gruppe {group}")
-                        };
-                        text(
-                            &label,
-                            px(12),
-                            area.right - px(12),
-                            row_top,
-                            row_top + px(25),
-                            0x00c5aacd,
+                        round(
+                            RECT {
+                                left: px(8),
+                                top: row_top + px(3),
+                                right: area.right - px(8),
+                                bottom: row_top + height - px(3),
+                            },
+                            0x00391a33,
                         );
+                        if previous_group != heading {
+                            let label = if group == 0 {
+                                "Einzelne Tabs".into()
+                            } else {
+                                format!("Gruppe {group}")
+                            };
+                            text(
+                                &label,
+                                px(20),
+                                heading_width - px(6),
+                                row_top,
+                                row_top + height,
+                                0x00c5aacd,
+                            );
+                        }
+                        previous_group = heading;
                     }
                     for index in start..end {
-                        let top = row_top + px(if grouped { 27 } else { 8 });
-                        let left = (index - start) as i32 * cell_width + px(8);
+                        let top = row_top + px(8);
+                        let left = heading_width + (index - start) as i32 * cell_width + px(8);
                         let right = left + cell_width - px(16);
                         let card = RECT {
                             left,
@@ -967,20 +1152,20 @@ unsafe extern "system" fn panel_proc(
                             right,
                             bottom: row_top + height - px(8),
                         };
-                        fill(
-                            &card,
+                        let (tab, title, url, group) = &tab_rows[index];
+                        let is_tab = state.mode.get() == Some('@');
+                        let active = is_tab && *tab == state.active.get();
+                        round(
+                            card,
                             if index == selected {
-                                0x00513973
+                                0x00686adc
                             } else {
                                 0x00452640
                             },
                         );
-                        let (tab, title, url, group) = &tab_rows[index];
-                        let is_tab = state.mode.get() == Some('@');
-                        let active = is_tab && *tab == state.active.get();
                         let accent = 0x007e87ff;
                         let group_color = [0x00a979d7, 0x00ffb43d, accent, 0x00708bff];
-                        if *group != 0 {
+                        if *group != 0 && !grouped {
                             fill(
                                 &RECT {
                                     right: left + px(4),
@@ -989,7 +1174,7 @@ unsafe extern "system" fn panel_proc(
                                 group_color[(*group as usize - 1) % group_color.len()],
                             );
                         }
-                        if active {
+                        if active && index != selected {
                             fill(
                                 &RECT {
                                     bottom: top + px(3),
@@ -998,8 +1183,8 @@ unsafe extern "system" fn panel_proc(
                                 accent,
                             );
                         }
-                        if is_tab {
-                            let label = if *group != 0 {
+                        if is_tab && !grouped {
+                            let label = if *group != 0 && !grouped {
                                 format!(
                                     "Gruppe {group}  ·  {}",
                                     if active { "Aktiv" } else { "Schläft" }
@@ -1009,7 +1194,9 @@ unsafe extern "system" fn panel_proc(
                             } else {
                                 "Schläft".into()
                             };
-                            let color = if active {
+                            let color = if index == selected {
+                                0x00f5efff
+                            } else if active {
                                 accent
                             } else if *group != 0 {
                                 group_color[(*group as usize - 1) % group_color.len()]
@@ -1021,41 +1208,63 @@ unsafe extern "system" fn panel_proc(
                                 left + px(12),
                                 right - px(8),
                                 top + px(5),
-                                top + px(25),
+                                top + px(20),
                                 color,
                             );
                         }
                         text(
                             title,
-                            left + px(12),
-                            right - px(8),
-                            top + px(if is_tab { 26 } else { 9 }),
-                            top + px(if is_tab { 52 } else { 42 }),
+                            left + px(if grouped { 28 } else { 12 }),
+                            right - px(if grouped { 28 } else { 8 }),
+                            top + px(if grouped { 0 } else { 9 }),
+                            if grouped { card.bottom } else { top + px(42) },
                             0x00f5efff,
                         );
+                        if grouped {
+                            text(
+                                if active { "▣" } else { "▤" },
+                                left + px(10),
+                                left + px(26),
+                                top,
+                                card.bottom,
+                                0x00f5efff,
+                            );
+                            text(
+                                "×",
+                                right - px(23),
+                                right - px(3),
+                                top,
+                                card.bottom,
+                                0x00f5efff,
+                            );
+                            continue;
+                        }
                         text(
                             url,
                             left + px(12),
                             right - px(8),
-                            top + px(if is_tab { 52 } else { 42 }),
+                            top + px(if is_tab { 38 } else { 42 }),
                             card.bottom,
-                            0x00c5aacd,
+                            if index == selected {
+                                0x00f5efff
+                            } else {
+                                0x00c5aacd
+                            },
                         );
                     }
                 }
             } else {
-                let stations = &stations[..stations.len().min(columns)];
                 let previous_pen = SelectObject(dc, GetStockObject(DC_PEN));
                 for (column, station) in stations.iter().enumerate() {
                     if let Some(parent) = stations
                         .iter()
                         .position(|entry| Some(entry.id) == station.parent)
                     {
-                        let from = trail_card(parent, stations[parent].depth);
-                        let to = trail_card(column, station.depth);
-                        let from_x = (from.left + from.right) / 2;
-                        let to_x = (to.left + to.right) / 2;
-                        let lane = px(5 + (station.depth.min(3) * 3) as i32);
+                        let from = trail_card(parent);
+                        let to = trail_card(column);
+                        let from_y = (from.top + from.bottom) / 2;
+                        let to_y = (to.top + to.bottom) / 2;
+                        let mid = (from.right + to.left) / 2;
                         SetDCPenColor(
                             dc,
                             if station.current {
@@ -1064,17 +1273,26 @@ unsafe extern "system" fn panel_proc(
                                 0x00a979d7
                             },
                         );
-                        MoveToEx(dc, from_x, from.top, null_mut());
-                        LineTo(dc, from_x, lane);
-                        LineTo(dc, to_x, lane);
-                        LineTo(dc, to_x, to.top);
+                        let curve = [
+                            POINT {
+                                x: from.right,
+                                y: from_y,
+                            },
+                            POINT { x: mid, y: from_y },
+                            POINT { x: mid, y: to_y },
+                            POINT {
+                                x: to.left,
+                                y: to_y,
+                            },
+                        ];
+                        PolyBezier(dc, curve.as_ptr(), curve.len() as u32);
                     }
                 }
                 SelectObject(dc, previous_pen);
                 for (column, station) in stations.iter().enumerate() {
-                    let card = trail_card(column, station.depth);
-                    fill(
-                        &card,
+                    let card = trail_card(column);
+                    round(
+                        card,
                         if station.current {
                             0x00513973
                         } else {
@@ -1102,6 +1320,8 @@ unsafe extern "system" fn panel_proc(
             if !old.is_null() {
                 SelectObject(dc, old);
             }
+            SelectObject(dc, previous_pen);
+            SelectObject(dc, previous_brush);
             EndPaint(hwnd, &paint);
         }
         return 0;
@@ -1146,6 +1366,155 @@ unsafe extern "system" fn parent_proc(
             let dc = wp as HDC;
             SetDCBrushColor(dc, 0x00290e25);
             FillRect(dc, &area, GetStockObject(DC_BRUSH));
+            if state.is_start() {
+                let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+                let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+                SetDCBrushColor(dc, 0x00471d48);
+                Ellipse(
+                    dc,
+                    area.right * 2 / 3,
+                    area.bottom * 2 / 5,
+                    area.right * 7 / 5,
+                    area.bottom * 7 / 5,
+                );
+                SetDCBrushColor(dc, 0x00472c72);
+                Ellipse(
+                    dc,
+                    area.right * 4 / 5,
+                    area.bottom * 3 / 5,
+                    area.right * 8 / 5,
+                    area.bottom * 8 / 5,
+                );
+                SetDCBrushColor(dc, 0x00391a33);
+                Ellipse(
+                    dc,
+                    -area.right / 3,
+                    area.bottom * 3 / 4,
+                    area.right * 2 / 3,
+                    area.bottom * 7 / 5,
+                );
+                SelectObject(dc, pen);
+                SelectObject(dc, brush);
+            }
+        }
+        return 1;
+    }
+    if msg == WM_DRAWITEM && lp != 0 && wp as u16 == BRAND_MARK {
+        let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
+        let dc = item.hDC;
+        let px = |value| physical(value, state.dpi.get());
+        let mut area = item.rcItem;
+        let left = (area.right - px(208)) / 2;
+        unsafe {
+            let brush = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(dc, 0x00290e25);
+            FillRect(dc, &area, brush);
+            let old_brush = SelectObject(dc, brush);
+            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let mark = [
+                (0, 38),
+                (3, 26),
+                (10, 15),
+                (21, 7),
+                (33, 5),
+                (30, 17),
+                (24, 28),
+                (14, 38),
+                (5, 41),
+            ];
+            SetDCBrushColor(dc, 0x007e87ff);
+            for offset in [0, 27] {
+                let points = mark.map(|(x, y)| POINT {
+                    x: left + px(x + offset),
+                    y: px(y),
+                });
+                Polygon(dc, points.as_ptr(), points.len() as i32);
+            }
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+            let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
+            let previous = SelectObject(dc, font as _);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0x00f5efff);
+            area.left = left + px(73);
+            DrawTextW(
+                dc,
+                wide("Soryn").as_ptr(),
+                5,
+                &mut area,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+            if !previous.is_null() {
+                SelectObject(dc, previous);
+            }
+        }
+        return 1;
+    }
+    if msg == WM_DRAWITEM && lp != 0 && matches!(wp as u16, HEADER_FRAME | FIELD_FRAME) {
+        let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
+        let px = |value| physical(value, state.dpi.get());
+        let dc = item.hDC;
+        let area = item.rcItem;
+        unsafe {
+            let brush = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(dc, 0x00290e25);
+            FillRect(dc, &area, brush);
+            if wp as u16 == HEADER_FRAME {
+                SetDCBrushColor(dc, 0x004b2954);
+                FillRect(
+                    dc,
+                    &RECT {
+                        top: area.bottom - 1,
+                        ..area
+                    },
+                    brush,
+                );
+            } else {
+                let old_brush = SelectObject(dc, brush);
+                let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+                SetDCBrushColor(dc, 0x007e5585);
+                RoundRect(dc, 0, 0, area.right, area.bottom, px(16), px(16));
+                SetDCBrushColor(dc, 0x00452640);
+                RoundRect(dc, 1, 1, area.right - 1, area.bottom - 1, px(15), px(15));
+                SelectObject(dc, old_pen);
+                SelectObject(dc, old_brush);
+            }
+            let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
+            let previous = SelectObject(dc, font as _);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let label = |value: &str, left, right, bottom, color| {
+                let mut rect = RECT {
+                    left,
+                    right,
+                    bottom,
+                    ..area
+                };
+                let value = wide(value);
+                SetTextColor(dc, color);
+                DrawTextW(
+                    dc,
+                    value.as_ptr(),
+                    value.len() as i32 - 1,
+                    &mut rect,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            };
+            if wp as u16 == HEADER_FRAME {
+                label("◒", px(16), px(40), area.bottom, 0x007e87ff);
+                label("Soryn", px(40), px(105), area.bottom, 0x00f5efff);
+                label(
+                    &edit_text(state.header),
+                    px(119),
+                    (area.right - px(208)).max(px(120)),
+                    area.bottom,
+                    0x00c5aacd,
+                );
+            } else {
+                label("⌕", px(18), px(42), px(54), 0x00c5aacd);
+            }
+            if !previous.is_null() {
+                SelectObject(dc, previous);
+            }
         }
         return 1;
     }
@@ -1161,10 +1530,10 @@ unsafe extern "system" fn parent_proc(
             format!("▣  Tabs · {}", state.labels.borrow().len())
         } else {
             match wp as u16 {
-                103 => "Suchmaschine",
-                107 => "Letzter Tab",
-                109 => "Alle Tabs",
-                110 => "Lesezeichen",
+                103 => "⌕  Suchmaschine",
+                107 => "◷  Letzter Tab",
+                109 => "▣  Alle Tabs",
+                110 => "◇  Lesezeichen",
                 _ => "⌂  Startseite",
             }
             .to_owned()
@@ -1173,6 +1542,14 @@ unsafe extern "system" fn parent_proc(
         let mut rect = item.rcItem;
         unsafe {
             let dc = item.hDC;
+            let rail_action = matches!(wp as u16, 103 | 107 | 109 | 110);
+            let background = if rail_action && item.rcItem.right > physical(126, state.dpi.get()) {
+                0x00391a33
+            } else {
+                0x00290e25
+            };
+            SetDCBrushColor(dc, background);
+            FillRect(dc, &rect, GetStockObject(DC_BRUSH));
             let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             let pen = SelectObject(dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(dc, if highlighted { 0x007e87ff } else { 0x00452640 });
@@ -1192,18 +1569,47 @@ unsafe extern "system" fn parent_proc(
             let previous = SelectObject(dc, font as _);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, if highlighted { 0x00290e25 } else { 0x00f5efff });
+            let wide_rail = rail_action && item.rcItem.right > physical(126, state.dpi.get());
+            if wide_rail {
+                rect.left += physical(13, state.dpi.get());
+            }
             DrawTextW(
                 dc,
                 label.as_ptr(),
                 label.len() as i32 - 1,
                 &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                (if wide_rail { 0 } else { DT_CENTER }) | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             if !previous.is_null() {
                 SelectObject(dc, previous);
             }
         }
         return 1;
+    }
+    if msg == WM_CTLCOLORSTATIC && lp as HWND == state.header {
+        unsafe {
+            let dc = wp as HDC;
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0x00f5efff);
+            SetDCBrushColor(dc, 0x00290e25);
+            return GetStockObject(DC_BRUSH) as LRESULT;
+        }
+    }
+    if msg == WM_CTLCOLORSTATIC && [state.brand, state.start_rail].contains(&(lp as HWND)) {
+        unsafe {
+            let dc = wp as HDC;
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0x007e87ff);
+            SetDCBrushColor(
+                dc,
+                if lp as HWND == state.brand {
+                    0x00290e25
+                } else {
+                    0x00391a33
+                },
+            );
+            return GetStockObject(DC_BRUSH) as LRESULT;
+        }
     }
     if (msg == WM_CTLCOLORSTATIC && (lp as HWND == state.backdrop || lp as HWND == state.status))
         || (msg == WM_CTLCOLOREDIT && lp as HWND == state.edit)
@@ -1441,6 +1847,10 @@ impl Drop for NativeToolbar {
             unsafe {
                 DeleteObject(font as _);
             }
+        }
+        let brand_font = self.brand_font.get();
+        if !brand_font.is_null() {
+            unsafe { DeleteObject(brand_font as _) };
         }
     }
 }

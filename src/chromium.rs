@@ -515,6 +515,27 @@ impl Browser {
     }
 
     fn request_command(&mut self, command: &str) -> Result<(), String> {
+        if let Some(index) = command
+            .strip_prefix("close-tab:")
+            .and_then(|index| index.parse::<usize>().ok())
+        {
+            if index == self.tabs.active() {
+                return self.request_command("close");
+            }
+            if index < self.tabs.len() {
+                self.queued_tab = None;
+                self.tab_check += 1;
+                self.tabs.close(index);
+                self.save()?;
+                self.refresh()?;
+                if let Toolbar::Native(toolbar) = &self.toolbar {
+                    if let Some(input) = toolbar.tab_query() {
+                        return self.preview_field(&input);
+                    }
+                }
+            }
+            return Ok(());
+        }
         if command == "reopen" && !self.tabs.can_reopen() {
             return Ok(());
         }
@@ -675,6 +696,9 @@ impl Browser {
                 }
                 "close" => {
                     self.tabs.close(self.tabs.active());
+                    if let Toolbar::Native(toolbar) = &self.toolbar {
+                        toolbar.close_field();
+                    }
                 }
                 "reopen" => {
                     if !self.tabs.reopen() {

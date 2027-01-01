@@ -21,8 +21,10 @@ Vergleichstests weiterhin die bisherige WebView-Leiste starten.
 
 Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Die Knöpfe
 erscheinen erst beim Öffnen des gemeinsamen Felds oder der Tabübersicht. Oben rechts
-öffnet **Startseite** das Soryn-Feld mit **Letzter Tab**, **Alle Tabs**
-und **Lesezeichen** im aktiven Tab. **Tab** wechselt auf der Startansicht
+öffnet **Startseite** das zentrale Soryn-Feld mit **Letzter Tab**, **Alle Tabs**,
+**Lesezeichen** und **Suchmaschine** im aktiven Tab. Bei breitem Fenster
+liegen diese Aktionen links, bei schmalem Fenster unter dem Feld.
+**Tab** wechselt auf der Startansicht
 zwischen dem Feld und diesen Schaltflächen. Der Knopf
 **Tabs** zeigt die Anzahl offener Tabs und öffnet die Kartenansicht. Mit
 **Leertaste**, **Strg+L** oder **F6** öffnet sich das gemeinsame Feld
@@ -35,8 +37,10 @@ Webformularen und auf fokussierten Bedienelementen bleibt Tab für
 die Webseite verfügbar. **Strg+T** öffnet einen neuen Tab,
 **Strg+W** schließt den aktiven Tab und **Strg+Umschalt+T** öffnet
 den zuletzt geschlossenen Tab dieser Sitzung erneut. Die Kartenansicht
-beginnt beim aktiven Tab und zeigt zusammengehörige Karten unter
-Gruppenüberschriften. Im Feld filtert `@Suchbegriff`
+beginnt beim aktiven Tab. Zusammengehörige Karten stehen in
+horizontalen Reihen mit der Gruppenüberschrift links.
+Bei breitem Fenster bleibt die Navigation daneben sichtbar.
+Im Feld filtert `@Suchbegriff`
 die Tabs nach Titel oder Adresse. Die Pfeiltasten wählen eine Karte,
 Enter oder ein Klick öffnet sie.
 
