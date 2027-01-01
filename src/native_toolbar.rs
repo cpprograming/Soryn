@@ -32,7 +32,7 @@ const HOME: u16 = 112;
 const TAB_BUTTON: u16 = 113;
 const FIELD_HEIGHT: i32 = 72;
 const BUTTONS: &[(u16, &str, &str)] = &[
-    (103, "←", "back"),
+    (103, "Suchmaschine", "search-picker"),
     (104, "→", "forward"),
     (105, "↻", "reload"),
     (MARK, "☆", "mark"),
@@ -57,7 +57,7 @@ struct State {
     list: HWND,
     status: HWND,
     backdrop: HWND,
-    start_actions: [HWND; 3],
+    start_actions: [HWND; 4],
     home: HWND,
     tab_button: HWND,
     panel: HWND,
@@ -131,7 +131,7 @@ impl NativeToolbar {
         )?;
         let status = create("STATIC", "", 0, 0)?;
         for &(id, label, _) in BUTTONS {
-            let style = if matches!(id, 107 | 109 | 110) {
+            let style = if matches!(id, 103 | 107 | 109 | 110) {
                 BS_OWNERDRAW
             } else {
                 BS_FLAT
@@ -171,7 +171,7 @@ impl NativeToolbar {
             list,
             status,
             backdrop,
-            start_actions: [handles.0[7], handles.0[9], handles.0[10]],
+            start_actions: [handles.0[7], handles.0[9], handles.0[10], handles.0[3]],
             home,
             tab_button,
             panel,
@@ -403,6 +403,35 @@ impl NativeToolbar {
         self.state.update_panel();
     }
 
+    pub fn search_picker(&self, active: &str) {
+        self.state.field_open.set(true);
+        self.state.mode.set(Some('~'));
+        self.state.set_edit("/suche");
+        let rows = [
+            ("search-duckduckgo", "DuckDuckGo"),
+            ("search-yahoo", "Yahoo"),
+        ];
+        self.preview_combined(
+            "/suche",
+            rows.iter()
+                .map(|(command, name)| {
+                    (
+                        (*command).into(),
+                        (*name).into(),
+                        if *name == active {
+                            "Aktuell ausgewählt".into()
+                        } else {
+                            "Als Suchmaschine verwenden".into()
+                        },
+                    )
+                })
+                .collect(),
+        );
+        select(self.state.list, usize::from(active == "Yahoo"));
+        self.state.update_panel();
+        unsafe { SetFocus(self.state.edit) };
+    }
+
     pub fn preview_combined(&self, input: &str, rows: Vec<(String, String, String)>) {
         if self.state.mode.get() != Some('~') || input != edit_text(self.state.edit) {
             return;
@@ -488,7 +517,7 @@ impl State {
                 flags,
             );
             if start {
-                let cell = (width - px(36)) / 3;
+                let cell = (width - px(36)) / self.start_actions.len() as i32;
                 for (index, control) in self.start_actions.into_iter().enumerate() {
                     SetWindowPos(
                         control,
@@ -1120,7 +1149,10 @@ unsafe extern "system" fn parent_proc(
         }
         return 1;
     }
-    if msg == WM_DRAWITEM && lp != 0 && matches!(wp as u16, HOME | TAB_BUTTON | 107 | 109 | 110) {
+    if msg == WM_DRAWITEM
+        && lp != 0
+        && matches!(wp as u16, HOME | TAB_BUTTON | 103 | 107 | 109 | 110)
+    {
         let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
         let tabs = wp as u16 == TAB_BUTTON;
         let highlighted = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0
@@ -1129,6 +1161,7 @@ unsafe extern "system" fn parent_proc(
             format!("▣  Tabs · {}", state.labels.borrow().len())
         } else {
             match wp as u16 {
+                103 => "Suchmaschine",
                 107 => "Letzter Tab",
                 109 => "Alle Tabs",
                 110 => "Lesezeichen",
@@ -1253,10 +1286,11 @@ unsafe extern "system" fn control_proc(
                     state.start_actions[0],
                     state.start_actions[1],
                     state.start_actions[2],
+                    state.start_actions[3],
                 ];
                 if let Some(index) = order.iter().position(|&control| control == hwnd) {
                     let offset = if unsafe { GetKeyState(VK_SHIFT.into()) < 0 } {
-                        3
+                        order.len() - 1
                     } else {
                         1
                     };

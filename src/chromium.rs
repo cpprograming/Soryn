@@ -85,7 +85,24 @@ impl Toolbar {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchEngine {
+    DuckDuckGo,
+    Yahoo,
+}
+
+impl SearchEngine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Yahoo => "Yahoo",
+        }
+    }
+}
+
 struct Browser {
+    search_engine: SearchEngine,
+    search_engine_path: PathBuf,
     window: Window,
     toolbar: Toolbar,
     page: Option<WebView>,
@@ -117,6 +134,14 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
     let session = directory.join("chromium-tabs.txt");
     let bookmarks_path = directory.join("chromium-bookmarks.txt");
     let search_metrics_path = directory.join("search-metrics-v1.txt");
+    let search_engine_path = directory.join("search-engine.txt");
+    let search_engine = match std::fs::read_to_string(&search_engine_path)
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("Yahoo") => SearchEngine::Yahoo,
+        _ => SearchEngine::DuckDuckGo,
+    };
     let bookmarks = std::fs::read_to_string(&bookmarks_path)
         .map(|text| read_bookmarks(&text))
         .unwrap_or_default();
@@ -185,6 +210,8 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
         session,
         bookmarks_path,
         search_metrics_path,
+        search_engine,
+        search_engine_path,
         bookmarks,
         generation: 0,
         status: String::new(),
@@ -196,7 +223,7 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
         restore_scroll: None,
     };
     if let Some(address) = address {
-        browser.visit(parse_input(address)?);
+        browser.visit(parse_input(address, browser.search_engine)?.0);
     }
     browser.show()?;
     events.run(move |event, _, flow| {
@@ -625,7 +652,7 @@ impl Browser {
             if input.trim().is_empty() {
                 return Ok(());
             }
-            let url = parse_input(input)?;
+            let (url, _) = parse_input(input, self.search_engine)?;
             if !allowed(&url) {
                 return Err("Diese Adresse kann Soryn nicht öffnen.".into());
             }
@@ -709,6 +736,23 @@ impl Browser {
                     return Ok(());
                 }
                 "mark" => return self.toggle_bookmark(),
+                "search-picker" => {
+                    if let Toolbar::Native(toolbar) = &self.toolbar {
+                        toolbar.search_picker(self.search_engine.name());
+                    }
+                    return Ok(());
+                }
+                "search-yahoo" | "search-duckduckgo" => {
+                    let engine = if command == "search-yahoo" {
+                        SearchEngine::Yahoo
+                    } else {
+                        SearchEngine::DuckDuckGo
+                    };
+                    write_profile(&self.search_engine_path, engine.name())?;
+                    self.search_engine = engine;
+                    self.status = format!("Suchmaschine: {}", engine.name());
+                    return self.refresh();
+                }
                 "stats" | "stats-on" | "stats-off" => return self.search_metrics(command),
                 "reload" => return self.reload(),
                 _ => return Ok(()),
@@ -724,7 +768,7 @@ impl Browser {
         })
     }
 
-    fn read_search_metrics(&self) -> Result<Option<[u64; 2]>, String> {
+    fn read_search_metrics(&self) -> Result<Option<[u64; 3]>, String> {
         let text = match std::fs::read_to_string(&self.search_metrics_path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -738,13 +782,27 @@ impl Browser {
                 .and_then(|value| value.parse::<u64>().ok())
                 .ok_or_else(|| "Suchstatistik konnte nicht gelesen werden".to_owned())
         };
-        Ok(Some([count("DuckDuckGo\t")?, count("YouTube\t")?]))
+        let duck = count("DuckDuckGo\t")?;
+        let video = count("YouTube\t")?;
+        let yahoo = lines
+            .next()
+            .map(|line| {
+                line.strip_prefix("Yahoo\t")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| "Suchstatistik konnte nicht gelesen werden".to_owned())
+            })
+            .transpose()?
+            .unwrap_or(0);
+        Ok(Some([duck, video, yahoo]))
     }
 
-    fn write_search_metrics(&self, counts: [u64; 2]) -> Result<(), String> {
+    fn write_search_metrics(&self, counts: [u64; 3]) -> Result<(), String> {
         write_profile(
             &self.search_metrics_path,
-            format!("DuckDuckGo\t{}\nYouTube\t{}\n", counts[0], counts[1]),
+            format!(
+                "DuckDuckGo\t{}\nYouTube\t{}\nYahoo\t{}\n",
+                counts[0], counts[1], counts[2]
+            ),
         )
     }
 
@@ -756,11 +814,11 @@ impl Browser {
                 Err(error) => return Err(error.to_string()),
             }
         } else if command == "stats-on" && self.read_search_metrics()?.is_none() {
-            self.write_search_metrics([0, 0])?;
+            self.write_search_metrics([0, 0, 0])?;
         }
         self.status = match self.read_search_metrics()? {
-            Some([web, video]) => {
-                format!("Lokale Suchstatistik · DuckDuckGo {web} · YouTube {video}")
+            Some([web, video, yahoo]) => {
+                format!("Suchstatistik · DuckDuckGo {web} · Yahoo {yahoo} · YouTube {video}")
             }
             None => "Suchstatistik aus · /statistik-an aktiviert sie lokal".into(),
         };
@@ -848,16 +906,14 @@ impl Browser {
             if let Toolbar::Native(toolbar) = &self.toolbar {
                 let original_input = input;
                 let input = input.trim();
-                let destination = parse_input(input)?;
-                let search = destination.path() == "/html/"
-                    && destination.host_str() == Some("html.duckduckgo.com")
-                    && !input.contains("://");
+                let (_, provider) = parse_input(input, self.search_engine)?;
+                let search = provider.is_some();
                 let action = (
                     format!("field:{input}"),
-                    if search {
-                        "Im Web suchen".into()
-                    } else {
-                        "Adresse öffnen".into()
+                    match provider {
+                        Some(1) => "Mit YouTube suchen".into(),
+                        Some(_) => format!("Mit {} suchen", self.search_engine.name()),
+                        None => "Adresse öffnen".into(),
                     },
                     input.to_owned(),
                 );
@@ -968,20 +1024,7 @@ impl Browser {
             Action::Link(number) => self.command(&format!("link:{number}")),
             Action::Address(address) => {
                 self.command("hide-hints")?;
-                let destination = parse_input(address)?;
-                let provider = if address.starts_with("yt ") {
-                    Some(1)
-                } else if !address.contains("://")
-                    && destination.host_str() == Some("html.duckduckgo.com")
-                    && destination.path() == "/html/"
-                    && destination
-                        .query_pairs()
-                        .any(|(key, value)| key == "q" && value == address)
-                {
-                    Some(0)
-                } else {
-                    None
-                };
+                let (destination, provider) = parse_input(address, self.search_engine)?;
                 if !allowed(&destination) {
                     return Err("Diese Adresse kann Soryn nicht öffnen.".into());
                 }
@@ -1127,12 +1170,14 @@ fn read_bookmarks(text: &str) -> Vec<Bookmark> {
         .collect()
 }
 
-pub fn parse_input(input: &str) -> Result<Url, String> {
+fn parse_input(input: &str, engine: SearchEngine) -> Result<(Url, Option<usize>), String> {
     let input = input.trim();
     let path = std::path::Path::new(input);
     if path.is_file() {
         let full = path.canonicalize().map_err(|e| e.to_string())?;
-        return Url::from_file_path(full).map_err(|()| "ungültiger Dateipfad".into());
+        return Url::from_file_path(full)
+            .map(|url| (url, None))
+            .map_err(|()| "ungültiger Dateipfad".into());
     }
     let has_scheme = ["http://", "https://", "file://", "about:"]
         .iter()
@@ -1143,6 +1188,7 @@ pub fn parse_input(input: &str) -> Result<Url, String> {
             "https://www.youtube.com/results",
             [("search_query", query.trim())],
         )
+        .map(|url| (url, Some(1)))
         .map_err(|e| e.to_string());
     }
     // Ohne Punkt oder mit Leerzeichen ist es eine Suche.
@@ -1150,7 +1196,12 @@ pub fn parse_input(input: &str) -> Result<Url, String> {
     let is_address =
         !input.contains(char::is_whitespace) && (host.contains('.') || host == "localhost");
     if !has_scheme && !is_address {
-        return Url::parse_with_params("https://html.duckduckgo.com/html/", [("q", input)])
+        let (endpoint, key, index) = match engine {
+            SearchEngine::DuckDuckGo => ("https://html.duckduckgo.com/html/", "q", 0),
+            SearchEngine::Yahoo => ("https://search.yahoo.com/search", "p", 2),
+        };
+        return Url::parse_with_params(endpoint, [(key, input)])
+            .map(|url| (url, Some(index)))
             .map_err(|e| e.to_string());
     }
     let full = if has_scheme {
@@ -1158,7 +1209,9 @@ pub fn parse_input(input: &str) -> Result<Url, String> {
     } else {
         format!("https://{input}")
     };
-    Url::parse(&full).map_err(|e| format!("ungültige Adresse: {e}"))
+    Url::parse(&full)
+        .map(|url| (url, None))
+        .map_err(|e| format!("ungültige Adresse: {e}"))
 }
 
 fn memory_target(view: &WebView, minimized: bool) {

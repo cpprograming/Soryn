@@ -44,6 +44,7 @@ pub fn parse(input: &str) -> Action<'_> {
         "/laden" => Action::Command("reload"),
         "/merken" => Action::Command("mark"),
         "/statistik" => Action::Command("stats"),
+        "/suche" => Action::Command("search-picker"),
         "/statistik-an" => Action::Command("stats-on"),
         "/statistik-aus" => Action::Command("stats-off"),
         address => Action::Address(address),

@@ -63,8 +63,13 @@ einen Treffer, **Enter** oder ein Klick öffnet ihn.
 
 ## Lokale Suchstatistik
 
-`/statistik-an` aktiviert je einen lokalen Zähler für aus Soryns Feld
-gestartete DuckDuckGo- und YouTube-Suchen. `/statistik` zeigt die
+Über **Suchmaschine** auf der Startseite oder mit `/suche` lässt sich
+zwischen DuckDuckGo und Yahoo wählen. DuckDuckGo ist anfangs ausgewählt.
+Soryn merkt sich die Auswahl und zeigt den Anbieter beim Suchtreffer an.
+Yahoo öffnet die öffentliche Suche ohne Partnerkennung.
+
+`/statistik-an` aktiviert lokale Zähler für aus Soryns Feld
+gestartete DuckDuckGo-, Yahoo- und YouTube-Suchen. `/statistik` zeigt die
 Summen. `/statistik-aus` deaktiviert die Messung und löscht die Zähler.
 Die Statistik ist standardmäßig aus. In
 `%APPDATA%\Soryn\search-metrics-v1.txt` stehen ausschließlich Anbieter
