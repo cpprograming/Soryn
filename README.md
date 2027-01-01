@@ -19,7 +19,11 @@ Vergleichstests weiterhin die bisherige WebView-Leiste starten.
 
 ## Bedienung
 
-Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Mit
+Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Oben rechts
+öffnet **Startseite** das Soryn-Feld mit **Letzter Tab**, **Alle Tabs**
+und **Lesezeichen** im aktiven Tab. **Tab** wechselt auf der Startansicht
+zwischen dem Feld und diesen Schaltflächen. Der Knopf
+**Tabs** zeigt die Anzahl offener Tabs und öffnet die Kartenansicht. Mit
 **Leertaste**, **Strg+L** oder **F6** öffnet sich das gemeinsame Feld
 für Adressen, Suchen, Linknummern und Befehle. In Eingabefeldern auf
 Webseiten behält die Leertaste ihre normale Funktion. **Esc** oder
@@ -46,7 +50,10 @@ und loslassen. Das Mausrad bietet Zurück, Vor, Alle Tabs und Suchen.
 und Zieladresse. Hintergrundtabs aus Links erhalten die Gruppenfarbe
 ihres Ursprungstabs. Auf den Karten stehen die Gruppennummer und der
 Zustand „Aktiv“ oder „Schläft“. Eingaben im gemeinsamen Feld zeigen passende
-Verlaufsstationen des aktiven Tabs als Treffer an.
+Tabs, Lesezeichen und Verlaufsstationen des aktiven Tabs als beschriftete
+Treffer an. Eine eingegebene Adresse steht an erster Stelle. Bei einem
+Suchbegriff steht „Im Web suchen“ unter den Treffern. **↑ / ↓** wählen
+einen Treffer, **Enter** oder ein Klick öffnet ihn.
 
 Soryn hält höchstens eine Webseite geladen. Beim Wechsel wird die alte
 Webansicht geschlossen. Beim Zurückwechseln lädt Soryn die URL neu.

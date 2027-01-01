@@ -9,12 +9,12 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
-        InvalidateRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, DC_BRUSH,
-        DEFAULT_GUI_FONT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT,
-        PAINTSTRUCT, TRANSPARENT,
+        InvalidateRect, RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor,
+        DC_BRUSH, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
+        DT_VCENTER, HDC, HFONT, NULL_PEN, PAINTSTRUCT, TRANSPARENT,
     },
     UI::{
-        Controls::{EM_SETCUEBANNER, EM_SETSEL},
+        Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, ODS_FOCUS, ODS_SELECTED},
         Input::KeyboardAndMouse::{
             GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F6, VK_LEFT,
             VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
@@ -27,16 +27,18 @@ use windows_sys::Win32::{
 const EDIT: u16 = 101;
 const TABS: u16 = 102;
 const MARK: u16 = 106;
+const HOME: u16 = 112;
+const TAB_BUTTON: u16 = 113;
 const FIELD_HEIGHT: i32 = 72;
 const BUTTONS: &[(u16, &str, &str)] = &[
     (103, "←", "back"),
     (104, "→", "forward"),
     (105, "↻", "reload"),
     (MARK, "☆", "mark"),
-    (107, "+", "new"),
+    (107, "Letzter Tab", "recent"),
     (108, "×", "close"),
-    (109, "@", "@"),
-    (110, "#", "#"),
+    (109, "Alle Tabs", "@"),
+    (110, "Lesezeichen", "#"),
 ];
 
 pub struct NativeToolbar {
@@ -54,6 +56,9 @@ struct State {
     list: HWND,
     status: HWND,
     backdrop: HWND,
+    start_actions: [HWND; 3],
+    home: HWND,
+    tab_button: HWND,
     panel: HWND,
     parent: HWND,
     dpi: Cell<f64>,
@@ -122,6 +127,18 @@ impl NativeToolbar {
 
         let backdrop = create("STATIC", "", 0, 0)?;
         let panel = create("STATIC", "", 111, 0)?;
+        let home = create(
+            "BUTTON",
+            "Startseite",
+            HOME,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
+        let tab_button = create(
+            "BUTTON",
+            "Tabs",
+            TAB_BUTTON,
+            WS_TABSTOP | BS_OWNERDRAW as u32,
+        )?;
         unsafe { ShowWindow(panel, SW_HIDE) };
         unsafe {
             SetWindowPos(
@@ -140,6 +157,9 @@ impl NativeToolbar {
             list,
             status,
             backdrop,
+            start_actions: [handles.0[7], handles.0[9], handles.0[10]],
+            home,
+            tab_button,
             panel,
             parent,
             dpi: Cell::new(1.0),
@@ -148,7 +168,7 @@ impl NativeToolbar {
             tab_details: RefCell::new(Vec::new()),
             send: Box::new(send),
             updating: Cell::new(false),
-            focus_order: [0_usize, 1, 9, 10, 7, 8, 3, 4, 5, 6]
+            focus_order: [0_usize, 1, 9, 10, 7, 8, 3, 4, 5, 6, 13, 14]
                 .map(|index| handles.0[index])
                 .to_vec(),
             address: RefCell::new(String::new()),
@@ -261,6 +281,10 @@ impl NativeToolbar {
         self.state.open_tabs();
     }
 
+    pub fn raise(&self) {
+        self.state.update_panel();
+    }
+
     pub fn is_editing(&self) -> bool {
         self.state.field_open.get() && unsafe { GetFocus() == self.state.edit }
     }
@@ -311,6 +335,7 @@ impl NativeToolbar {
         }
         self.state.active.set(active);
         self.state.update_labels(labels);
+        unsafe { InvalidateRect(self.state.tab_button, std::ptr::null(), 0) };
         if self.state.mode.get().is_none() {
             select(self.state.list, active);
         }
@@ -319,6 +344,9 @@ impl NativeToolbar {
             && edit_text(self.state.edit) != address
         {
             self.state.set_edit(address);
+        }
+        if address_changed {
+            self.state.update_panel();
         }
     }
 
@@ -340,24 +368,32 @@ impl NativeToolbar {
             .iter()
             .map(|(index, title)| {
                 let (url, group) = detail(*index);
-                let title = if prefix == "history" {
-                    format!("Verlauf · {title}")
-                } else {
-                    (*title).to_owned()
-                };
-                (*index, title, url, group)
+                (*index, (*title).to_owned(), url, group)
             })
             .collect();
-        if prefix == "history" && hits.is_empty() {
-            self.state.show_tabs();
-            return;
-        }
         let notice = if hits.is_empty() {
             "Keine Treffer".into()
         } else {
             format!("{} Treffer", hits.len())
         };
         self.state.show_status(&notice);
+        self.state.update_panel();
+    }
+
+    pub fn preview_combined(&self, input: &str, rows: Vec<(String, String, String)>) {
+        if self.state.mode.get() != Some('~') || input != edit_text(self.state.edit) {
+            return;
+        }
+        self.state.replace_list(
+            rows.iter().map(|(_, title, _)| title.as_str()),
+            rows.iter().map(|(command, _, _)| command.clone()),
+        );
+        *self.state.tab_details.borrow_mut() = rows
+            .into_iter()
+            .map(|(_, title, detail)| (0, title, detail, 0))
+            .collect();
+        self.state
+            .show_status("↑ ↓ wählen  ·  Enter öffnen  ·  Esc zurück");
         self.state.update_panel();
     }
 }
@@ -374,7 +410,20 @@ impl State {
     }
 
     fn update_field(&self, client: RECT) {
+        let address = self.address.borrow();
+        let start = self.field_open.get()
+            && self.mode.get().is_none()
+            && (address.is_empty() || address.as_str() == "about:blank")
+            && edit_text(self.edit).is_empty();
+        drop(address);
         unsafe {
+            if !start {
+                for control in self.start_actions {
+                    if IsWindowVisible(control) != 0 {
+                        ShowWindow(control, SW_HIDE);
+                    }
+                }
+            }
             if !self.field_open.get() {
                 for control in [self.edit, self.status, self.backdrop] {
                     if IsWindowVisible(control) != 0 {
@@ -386,7 +435,7 @@ impl State {
             let px = |value| physical(value, self.dpi.get());
             let width = (client.right - px(36)).min(px(760)).max(1);
             let left = (client.right - width) / 2;
-            let top = (client.bottom / 9).min(px(90));
+            let top = (client.bottom / 9).clamp(px(45), px(90));
             let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
             SetWindowPos(
                 self.backdrop,
@@ -394,7 +443,7 @@ impl State {
                 left,
                 top,
                 width,
-                px(FIELD_HEIGHT),
+                px(if start { 112 } else { FIELD_HEIGHT }),
                 flags,
             );
             SetWindowPos(
@@ -415,6 +464,20 @@ impl State {
                 px(22),
                 flags,
             );
+            if start {
+                let cell = (width - px(36)) / 3;
+                for (index, control) in self.start_actions.into_iter().enumerate() {
+                    SetWindowPos(
+                        control,
+                        HWND_TOP,
+                        left + px(18) + index as i32 * cell,
+                        top + px(72),
+                        (cell - px(6)).max(1),
+                        px(29),
+                        flags,
+                    );
+                }
+            }
         }
     }
 
@@ -427,11 +490,34 @@ impl State {
         unsafe {
             let mut client = RECT::default();
             GetClientRect(self.parent, &mut client);
+            let position_buttons = || {
+                let px = |value| physical(value, self.dpi.get());
+                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                SetWindowPos(
+                    self.home,
+                    HWND_TOP,
+                    client.right - px(202),
+                    px(7),
+                    px(98),
+                    px(32),
+                    flags,
+                );
+                SetWindowPos(
+                    self.tab_button,
+                    HWND_TOP,
+                    client.right - px(98),
+                    px(7),
+                    px(90),
+                    px(32),
+                    flags,
+                );
+            };
             if !visible {
                 if IsWindowVisible(self.panel) != 0 {
                     ShowWindow(self.panel, SW_HIDE);
                 }
                 self.update_field(client);
+                position_buttons();
                 return;
             }
             let px = |value| physical(value, self.dpi.get());
@@ -457,6 +543,7 @@ impl State {
             );
             InvalidateRect(self.panel, std::ptr::null(), 0);
             self.update_field(client);
+            position_buttons();
         }
     }
 
@@ -488,7 +575,6 @@ impl State {
             .or_else(|| {
                 let input = text.trim();
                 (input.chars().count() >= 2
-                    && !input.contains("://")
                     && !input.starts_with('/')
                     && input.chars().any(char::is_alphabetic))
                 .then_some('~')
@@ -884,6 +970,52 @@ unsafe extern "system" fn parent_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
+    if msg == WM_DRAWITEM && lp != 0 && matches!(wp as u16, HOME | TAB_BUTTON) {
+        let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
+        let tabs = wp as u16 == TAB_BUTTON;
+        let highlighted = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0
+            || (tabs && state.mode.get() == Some('@'));
+        let label = if tabs {
+            format!("▣  Tabs · {}", state.labels.borrow().len())
+        } else {
+            "⌂  Startseite".to_owned()
+        };
+        let label = wide(&label);
+        let mut rect = item.rcItem;
+        unsafe {
+            let dc = item.hDC;
+            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            SetDCBrushColor(dc, if highlighted { 0x00d2ff4d } else { 0x0045171b });
+            let radius = physical(12, state.dpi.get());
+            RoundRect(
+                dc,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                radius,
+                radius,
+            );
+            SelectObject(dc, brush);
+            SelectObject(dc, pen);
+            let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
+            let previous = SelectObject(dc, font as _);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, if highlighted { 0x00280d0f } else { 0x00faffea });
+            DrawTextW(
+                dc,
+                label.as_ptr(),
+                label.len() as i32 - 1,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            if !previous.is_null() {
+                SelectObject(dc, previous);
+            }
+        }
+        return 1;
+    }
     if (msg == WM_CTLCOLORSTATIC && (lp as HWND == state.backdrop || lp as HWND == state.status))
         || (msg == WM_CTLCOLOREDIT && lp as HWND == state.edit)
     {
@@ -913,6 +1045,22 @@ unsafe extern "system" fn parent_proc(
             return 0;
         }
         if event == BN_CLICKED as u16 {
+            if id == TAB_BUTTON && lp as HWND == state.tab_button {
+                if state.mode.get() == Some('@') {
+                    if state.address.borrow().is_empty() {
+                        state.open_field();
+                    } else {
+                        (state.send)("page-focus".into());
+                    }
+                } else {
+                    state.open_tabs();
+                }
+                return 0;
+            }
+            if id == HOME && lp as HWND == state.home {
+                (state.send)("home".into());
+                return 0;
+            }
             if let Some(&(_, _, command)) = BUTTONS.iter().find(|&&(button, _, _)| id == button) {
                 if matches!(command, "@" | "#") {
                     state.set_edit(command);
@@ -943,6 +1091,25 @@ unsafe extern "system" fn control_proc(
     if msg == WM_KEYDOWN {
         let key = wp as u16;
         if key == VK_TAB {
+            if unsafe { IsWindowVisible(state.start_actions[0]) != 0 } {
+                let order = [
+                    state.edit,
+                    state.start_actions[0],
+                    state.start_actions[1],
+                    state.start_actions[2],
+                ];
+                if let Some(index) = order.iter().position(|&control| control == hwnd) {
+                    let offset = if unsafe { GetKeyState(VK_SHIFT.into()) < 0 } {
+                        3
+                    } else {
+                        1
+                    };
+                    unsafe {
+                        SetFocus(order[(index + offset) % order.len()]);
+                    }
+                    return 0;
+                }
+            }
             if state.mode.get() != Some('@') {
                 state.open_tabs();
             }
@@ -1008,7 +1175,11 @@ unsafe extern "system" fn control_proc(
             if n > 0 {
                 let mut area = RECT::default();
                 unsafe { GetClientRect(state.panel, &mut area) };
-                let columns = (area.right / physical(235, state.dpi.get()).max(1)).max(1) as usize;
+                let columns = if state.mode.get() == Some('~') {
+                    1
+                } else {
+                    (area.right / physical(235, state.dpi.get()).max(1)).max(1) as usize
+                };
                 let current =
                     unsafe { SendMessageW(state.list, CB_GETCURSEL, 0, 0) }.max(0) as usize;
                 let target = match key {

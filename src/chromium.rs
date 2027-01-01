@@ -419,6 +419,9 @@ impl Browser {
             }
             self.page = Some(view);
             self.page_bounds = Some(page_bounds);
+            if let Toolbar::Native(toolbar) = &self.toolbar {
+                toolbar.raise();
+            }
         } else {
             let _ = self.toolbar.focus();
         }
@@ -482,6 +485,22 @@ impl Browser {
     }
 
     fn request_command(&mut self, command: &str) -> Result<(), String> {
+        if command == "recent" {
+            let recent = (0..self.tabs.len())
+                .filter(|&index| index != self.tabs.active())
+                .filter_map(|index| self.tabs.get(index).map(|tab| (index, tab)))
+                .filter(|(_, tab)| {
+                    tab.trail
+                        .current_url()
+                        .is_some_and(|url| url.as_str() != "about:blank")
+                })
+                .max_by_key(|(_, tab)| tab.seen);
+            if let Some((index, _)) = recent {
+                return self.request_command(&format!("tab:{index}"));
+            }
+            self.status = "Kein anderer besuchter Tab".into();
+            return self.refresh();
+        }
         if let Some(input) = command.strip_prefix("field:") {
             return self.submit_field(input);
         }
@@ -501,7 +520,7 @@ impl Browser {
         }
         if matches!(
             command,
-            "new" | "close" | "back" | "forward" | "branch-prev" | "branch-next"
+            "new" | "close" | "home" | "back" | "forward" | "branch-prev" | "branch-next"
         ) || command.starts_with("open:")
             || command.starts_with("bookmark:")
             || command.starts_with("link:")
@@ -514,7 +533,7 @@ impl Browser {
 
     fn check_command(&mut self, command: &str) -> Result<(), String> {
         let changes_tab = match command {
-            "new" | "close" => true,
+            "new" | "close" | "home" => true,
             _ => command
                 .strip_prefix("tab:")
                 .and_then(|index| index.parse::<usize>().ok())
@@ -603,6 +622,12 @@ impl Browser {
         } else {
             match command {
                 "new" => return self.new_tab(),
+                "home" => {
+                    if self.visit(Url::parse("about:blank").map_err(|error| error.to_string())?) {
+                        return self.show();
+                    }
+                    return self.toolbar.open_field();
+                }
                 "close" => {
                     self.tabs.close(self.tabs.active());
                 }
@@ -751,29 +776,72 @@ impl Browser {
     fn preview_field(&self, input: &str) -> Result<(), String> {
         let Some((mode, query)) = field::search_input(input) else {
             if let Toolbar::Native(toolbar) = &self.toolbar {
-                let query = field::Query::new(SearchMode::Bookmarks, input);
-                let lines = self.tabs.trail().lines();
-                let hits: Vec<_> = lines
-                    .iter()
-                    .rev()
-                    .filter_map(|line| {
-                        let url = line.url.as_str();
-                        let title = line.title.unwrap_or(url);
-                        query
-                            .matches(line.id, title, url)
-                            .then_some((line.id, title))
-                    })
-                    .take(24)
-                    .collect();
-                toolbar.preview(input, "history", &hits, |id| {
-                    (
-                        lines
-                            .iter()
-                            .find(|line| line.id == id)
-                            .map_or(String::new(), |line| line.url.to_string()),
-                        0,
-                    )
-                });
+                let original_input = input;
+                let input = input.trim();
+                let destination = parse_input(input)?;
+                let search = destination.path() == "/html/"
+                    && destination.host_str() == Some("html.duckduckgo.com")
+                    && !input.contains("://");
+                let action = (
+                    format!("field:{input}"),
+                    if search {
+                        "Im Web suchen".into()
+                    } else {
+                        "Adresse öffnen".into()
+                    },
+                    input.to_owned(),
+                );
+                let mut rows = Vec::new();
+                if !search {
+                    rows.push(action.clone());
+                }
+                for (id, title) in self
+                    .search_field(SearchMode::Tabs, input)
+                    .into_iter()
+                    .take(6)
+                {
+                    let url = self.tabs.get(id).and_then(|tab| tab.trail.current_url());
+                    rows.push((
+                        format!("tab:{id}"),
+                        format!("Tab · {title}"),
+                        url.map_or_else(String::new, Url::to_string),
+                    ));
+                }
+                for (id, title) in self
+                    .search_field(SearchMode::Bookmarks, input)
+                    .into_iter()
+                    .take(6)
+                {
+                    rows.push((
+                        format!("bookmark:{id}"),
+                        format!("Lesezeichen · {title}"),
+                        self.bookmarks[id].url.to_string(),
+                    ));
+                }
+                let query = Query::new(SearchMode::Bookmarks, input);
+                rows.extend(
+                    self.tabs
+                        .trail()
+                        .lines()
+                        .into_iter()
+                        .rev()
+                        .filter_map(|line| {
+                            let url = line.url.as_str();
+                            let title = line.title.unwrap_or(url);
+                            query.matches(line.id, title, url).then(|| {
+                                (
+                                    format!("history:{}", line.id),
+                                    format!("Verlauf · {title}"),
+                                    url.to_owned(),
+                                )
+                            })
+                        })
+                        .take(8),
+                );
+                if search {
+                    rows.push(action);
+                }
+                toolbar.preview_combined(original_input, rows);
             }
             return Ok(());
         };
