@@ -40,7 +40,9 @@ die Tabs nach Titel oder Adresse. Die Pfeiltasten wählen eine Karte,
 Enter oder ein Klick öffnet sie.
 
 Sobald der aktive Tab mehrere Stationen hat, erscheint bei offenem
-Feld unten die Verlaufsspur. Bei leerem Feld navigieren **← / →**
+Feld unten die Verlaufsspur. Linien verbinden die Stationen mit ihrem
+jeweiligen Ursprung. Ein Klick springt zur Station und stellt deren
+letzte Scrollposition wieder her. Bei leerem Feld navigieren **← / →**
 in der Spur und **↑ / ↓** zwischen Abzweigungen. Die Leertaste
 nummeriert auch sichtbare Links. Eine Linknummer und Enter öffnen
 das Ziel. `/hilfe` zeigt die Kurzbefehle. `/merken` schaltet das

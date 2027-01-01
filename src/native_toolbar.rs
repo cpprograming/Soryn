@@ -9,9 +9,10 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CreateFontW, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject,
-        InvalidateRect, RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor,
-        DC_BRUSH, DEFAULT_GUI_FONT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
-        DT_VCENTER, HDC, HFONT, NULL_PEN, PAINTSTRUCT, TRANSPARENT,
+        InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetDCBrushColor,
+        SetDCPenColor, SetTextColor, DC_BRUSH, DC_PEN, DEFAULT_GUI_FONT, DT_CENTER,
+        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, NULL_PEN, PAINTSTRUCT,
+        TRANSPARENT,
     },
     UI::{
         Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, ODS_FOCUS, ODS_SELECTED},
@@ -63,7 +64,7 @@ struct State {
     parent: HWND,
     dpi: Cell<f64>,
     field_open: Cell<bool>,
-    trail: RefCell<Vec<(usize, bool, String)>>,
+    trail: RefCell<Vec<TrailCard>>,
     tab_details: RefCell<Vec<(usize, String, String, u32)>>,
     send: Box<dyn Fn(String)>,
     updating: Cell<bool>,
@@ -75,6 +76,14 @@ struct State {
     labels: RefCell<Vec<String>>,
     active: Cell<usize>,
     choices: RefCell<Vec<String>>,
+}
+
+struct TrailCard {
+    id: usize,
+    parent: Option<usize>,
+    depth: usize,
+    current: bool,
+    title: String,
 }
 
 impl NativeToolbar {
@@ -300,12 +309,12 @@ impl NativeToolbar {
             *self.state.trail.borrow_mut() = trail
                 .lines()
                 .into_iter()
-                .map(|line| {
-                    (
-                        line.depth,
-                        line.current,
-                        line.title.unwrap_or(line.url.as_str()).to_owned(),
-                    )
+                .map(|line| TrailCard {
+                    id: line.id,
+                    parent: line.parent,
+                    depth: line.depth,
+                    current: line.current,
+                    title: line.title.unwrap_or(line.url.as_str()).to_owned(),
                 })
                 .collect();
             self.state.update_panel();
@@ -732,16 +741,12 @@ unsafe extern "system" fn panel_proc(
     let tabs = state.mode.get().is_some();
     let px = |value| physical(value, state.dpi.get());
     if msg == WM_NCHITTEST {
-        return if tabs {
-            HTCLIENT as LRESULT
-        } else {
-            HTTRANSPARENT as LRESULT
-        };
+        return HTCLIENT as LRESULT;
     }
     if msg == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as LRESULT;
     }
-    if msg == WM_PAINT || (tabs && msg == WM_LBUTTONUP) {
+    if msg == WM_PAINT || msg == WM_LBUTTONUP {
         let mut area = RECT::default();
         unsafe { GetClientRect(hwnd, &mut area) };
         let tab_rows = state.tab_details.borrow();
@@ -749,7 +754,7 @@ unsafe extern "system" fn panel_proc(
         let selected = if tabs {
             state.selected_row()
         } else {
-            trail.iter().position(|row| row.1).unwrap_or(0)
+            trail.iter().position(|row| row.current).unwrap_or(0)
         };
         let count = if tabs { tab_rows.len() } else { trail.len() };
         let columns = (area.right / px(235).max(1)).max(1) as usize;
@@ -792,7 +797,44 @@ unsafe extern "system" fn panel_proc(
             },
         );
         let cell_width = area.right / columns as i32;
+        let trail_first = selected
+            .saturating_sub(columns / 2)
+            .min(count.saturating_sub(columns));
+        let stations = &trail[trail_first.min(trail.len())..];
+        let trail_card = |column: usize, depth: usize| {
+            let left = column as i32 * cell_width + px(8);
+            let top = px(15 + (depth.min(3) * 12) as i32);
+            RECT {
+                left,
+                top,
+                right: left + cell_width - px(16),
+                bottom: top + px(47),
+            }
+        };
         if msg == WM_LBUTTONUP {
+            if !tabs {
+                let x = lp as i16 as i32;
+                let y = (lp >> 16) as i16 as i32;
+                let target =
+                    stations
+                        .iter()
+                        .take(columns)
+                        .enumerate()
+                        .find_map(|(column, entry)| {
+                            let card = trail_card(column, entry.depth);
+                            (!entry.current
+                                && x >= card.left
+                                && x < card.right
+                                && y >= card.top
+                                && y < card.bottom)
+                                .then_some(entry.id)
+                        });
+                drop(trail);
+                if let Some(id) = target {
+                    (state.send)(format!("history:{id}"));
+                }
+                return 0;
+            }
             let row = ((lp >> 16) as i16 as i32 / height).max(0) as usize;
             let column = ((lp as i16 as i32) / cell_width.max(1)).max(0) as usize;
             let command = rows.get(first + row).and_then(|&(start, end, heading)| {
@@ -959,33 +1001,54 @@ unsafe extern "system" fn panel_proc(
                     }
                 }
             } else {
-                let first = selected
-                    .saturating_sub(columns / 2)
-                    .min(count.saturating_sub(columns));
-                for (column, (depth, current, title)) in
-                    trail.iter().skip(first).take(columns).enumerate()
-                {
-                    let left = column as i32 * cell_width + px(8);
-                    let right = left + cell_width - px(16);
-                    let top = px(15 + (depth.min(&3) * 12) as i32);
-                    let card = RECT {
-                        left,
-                        top,
-                        right,
-                        bottom: top + px(47),
-                    };
-                    fill(&card, if *current { 0x006b2d33 } else { 0x0045171b });
+                let stations = &stations[..stations.len().min(columns)];
+                let previous_pen = SelectObject(dc, GetStockObject(DC_PEN));
+                for (column, station) in stations.iter().enumerate() {
+                    if let Some(parent) = stations
+                        .iter()
+                        .position(|entry| Some(entry.id) == station.parent)
+                    {
+                        let from = trail_card(parent, stations[parent].depth);
+                        let to = trail_card(column, station.depth);
+                        let from_x = (from.left + from.right) / 2;
+                        let to_x = (to.left + to.right) / 2;
+                        let lane = px(5 + (station.depth.min(3) * 3) as i32);
+                        SetDCPenColor(
+                            dc,
+                            if station.current {
+                                0x00d2ff4d
+                            } else {
+                                0x00ff5c7b
+                            },
+                        );
+                        MoveToEx(dc, from_x, from.top, null_mut());
+                        LineTo(dc, from_x, lane);
+                        LineTo(dc, to_x, lane);
+                        LineTo(dc, to_x, to.top);
+                    }
+                }
+                SelectObject(dc, previous_pen);
+                for (column, station) in stations.iter().enumerate() {
+                    let card = trail_card(column, station.depth);
+                    fill(
+                        &card,
+                        if station.current {
+                            0x006b2d33
+                        } else {
+                            0x0045171b
+                        },
+                    );
                     text(
-                        title,
-                        left + px(9),
-                        right - px(6),
-                        top,
+                        &station.title,
+                        card.left + px(9),
+                        card.right - px(6),
+                        card.top,
                         card.bottom,
                         0x00faffea,
                     );
                 }
                 text(
-                    "← → Verlauf    ↑ ↓ Abzweig",
+                    "Station anklicken    ← → Verlauf    ↑ ↓ Abzweig",
                     px(12),
                     area.right - px(12),
                     px(91),

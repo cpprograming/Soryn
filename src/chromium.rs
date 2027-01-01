@@ -533,6 +533,7 @@ impl Browser {
                 | "branch-next"
         ) || command.starts_with("open:")
             || command.starts_with("bookmark:")
+            || command.starts_with("history:")
             || command.starts_with("link:")
         {
             self.queued_tab = None;
@@ -549,7 +550,11 @@ impl Browser {
                 .and_then(|index| index.parse::<usize>().ok())
                 .is_some_and(|index| index < self.tabs.len() && index != self.tabs.active()),
         };
-        if let Some(view) = self.page.as_ref().filter(|_| changes_tab) {
+        if let Some(view) = self
+            .page
+            .as_ref()
+            .filter(|_| changes_tab || command.starts_with("history:"))
+        {
             let confirmed = self.confirm_tab.take().is_some_and(|(previous, time)| {
                 previous == command && time.elapsed() < Duration::from_secs(8)
             });

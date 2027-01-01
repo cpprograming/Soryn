@@ -22,6 +22,7 @@ pub struct Trail {
 
 pub struct Line<'a> {
     pub id: usize,
+    pub parent: Option<usize>,
     pub url: &'a Url,
     pub title: Option<&'a str>,
     pub depth: usize,
@@ -143,6 +144,7 @@ impl Trail {
             let station = &self.stations[id];
             lines.push(Line {
                 id,
+                parent: station.parent,
                 url: &station.url,
                 title: station.title.as_deref(),
                 depth,
