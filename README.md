@@ -19,7 +19,8 @@ Vergleichstests weiterhin die bisherige WebView-Leiste starten.
 
 ## Bedienung
 
-Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Oben rechts
+Beim Lesen nutzt die Webseite den gesamten Fensterinhalt. Die Knöpfe
+erscheinen erst beim Öffnen des gemeinsamen Felds oder der Tabübersicht. Oben rechts
 öffnet **Startseite** das Soryn-Feld mit **Letzter Tab**, **Alle Tabs**
 und **Lesezeichen** im aktiven Tab. **Tab** wechselt auf der Startansicht
 zwischen dem Feld und diesen Schaltflächen. Der Knopf
@@ -59,6 +60,16 @@ Tabs, Lesezeichen und Verlaufsstationen des aktiven Tabs als beschriftete
 Treffer an. Eine eingegebene Adresse steht an erster Stelle. Bei einem
 Suchbegriff steht „Im Web suchen“ unter den Treffern. **↑ / ↓** wählen
 einen Treffer, **Enter** oder ein Klick öffnet ihn.
+
+## Lokale Suchstatistik
+
+`/statistik-an` aktiviert je einen lokalen Zähler für aus Soryns Feld
+gestartete DuckDuckGo- und YouTube-Suchen. `/statistik` zeigt die
+Summen. `/statistik-aus` deaktiviert die Messung und löscht die Zähler.
+Die Statistik ist standardmäßig aus. In
+`%APPDATA%\Soryn\search-metrics-v1.txt` stehen ausschließlich Anbieter
+und Anzahl. Soryn lädt die Statistik nicht hoch. Normale Suchen gehen
+weiterhin an die ausgewählte Suchmaschine.
 
 Soryn hält höchstens eine Webseite geladen. Beim Wechsel wird die alte
 Webansicht geschlossen. Beim Zurückwechseln lädt Soryn die URL neu.

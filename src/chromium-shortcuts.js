@@ -69,7 +69,7 @@ if (window.sorynNative && window === window.top) {
       const shadow = host.attachShadow({mode: 'closed'});
       state.labels = state.actions.map(([label, , left, top]) => {
         const node = document.createElement('span');
-        node.style.cssText = `position:absolute;left:${left}px;top:${top}px;transform:translate(-50%,-50%);white-space:nowrap;border:1px solid #7b5cff;border-radius:20px;padding:10px 15px;background:#1b1745;color:#eafffa;font:600 14px system-ui`;
+        node.style.cssText = `position:absolute;left:${left}px;top:${top}px;transform:translate(-50%,-50%);white-space:nowrap;border:1px solid #d779a9;border-radius:20px;padding:10px 15px;background:#402645;color:#ffeff5;font:600 14px system-ui`;
         node.textContent = label;
         shadow.append(node);
         return node;
@@ -86,8 +86,8 @@ if (window.sorynNative && window === window.top) {
       : Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 0 : 2) : (dy < 0 ? 1 : 3);
     gesture.labels.forEach((node, index) => {
       const selected = index === gesture.selection;
-      node.style.background = selected ? '#4dffd2' : '#1b1745';
-      node.style.color = selected ? '#0f0d28' : '#eafffa';
+      node.style.background = selected ? '#ff877e' : '#402645';
+      node.style.color = selected ? '#250e29' : '#ffeff5';
     });
   }, true);
   window.addEventListener('pointerup', event => {
@@ -100,7 +100,7 @@ if (window.sorynNative && window === window.top) {
       preview = document.createElement('div');
       preview.style.cssText = 'all:initial;position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:2147483647;pointer-events:none';
       const card = document.createElement('div');
-      card.style.cssText = 'width:min(560px,85vw);overflow-wrap:anywhere;padding:16px;border:1px solid #7b5cff;border-radius:14px;background:#1b1745;color:#eafffa;font:14px system-ui;box-shadow:0 12px 30px #0008';
+      card.style.cssText = 'width:min(560px,85vw);overflow-wrap:anywhere;padding:16px;border:1px solid #d779a9;border-radius:14px;background:#402645;color:#ffeff5;font:14px system-ui;box-shadow:0 12px 30px #0008';
       const title = document.createElement('strong');
       title.textContent = link.title || 'Linkziel';
       const address = document.createElement('div');
@@ -182,7 +182,7 @@ if (window === window.top) {
       const label = document.createElement('span');
       numbered.push(link);
       label.textContent = String(numbered.length);
-      label.style.cssText = 'position:absolute;font:bold 12px system-ui;color:#172131;background:#ffe282;border:1px solid #644f1a;border-radius:4px;padding:1px 4px;box-shadow:0 1px 2px #0005';
+      label.style.cssText = 'position:absolute;font:bold 12px system-ui;color:#172131;background:#ff877e;border:1px solid #7f394c;border-radius:4px;padding:1px 4px;box-shadow:0 1px 2px #0005';
       label.style.left = x + 'px';
       label.style.top = y + 'px';
       markers.append(label);

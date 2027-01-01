@@ -94,6 +94,7 @@ struct Browser {
     tabs: Tabs,
     session: PathBuf,
     bookmarks_path: PathBuf,
+    search_metrics_path: PathBuf,
     bookmarks: Vec<Bookmark>,
     generation: u64,
     status: String,
@@ -115,6 +116,7 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let session = directory.join("chromium-tabs.txt");
     let bookmarks_path = directory.join("chromium-bookmarks.txt");
+    let search_metrics_path = directory.join("search-metrics-v1.txt");
     let bookmarks = std::fs::read_to_string(&bookmarks_path)
         .map(|text| read_bookmarks(&text))
         .unwrap_or_default();
@@ -182,6 +184,7 @@ pub fn run(address: Option<&str>, native: bool) -> Result<(), String> {
         tabs,
         session,
         bookmarks_path,
+        search_metrics_path,
         bookmarks,
         generation: 0,
         status: String::new(),
@@ -706,6 +709,7 @@ impl Browser {
                     return Ok(());
                 }
                 "mark" => return self.toggle_bookmark(),
+                "stats" | "stats-on" | "stats-off" => return self.search_metrics(command),
                 "reload" => return self.reload(),
                 _ => return Ok(()),
             }
@@ -718,6 +722,49 @@ impl Browser {
             view.evaluate_script("location.reload()")
                 .map_err(|error| error.to_string())
         })
+    }
+
+    fn read_search_metrics(&self) -> Result<Option<[u64; 2]>, String> {
+        let text = match std::fs::read_to_string(&self.search_metrics_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut lines = text.lines();
+        let mut count = |provider: &str| {
+            lines
+                .next()
+                .and_then(|line| line.strip_prefix(provider))
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| "Suchstatistik konnte nicht gelesen werden".to_owned())
+        };
+        Ok(Some([count("DuckDuckGo\t")?, count("YouTube\t")?]))
+    }
+
+    fn write_search_metrics(&self, counts: [u64; 2]) -> Result<(), String> {
+        write_profile(
+            &self.search_metrics_path,
+            format!("DuckDuckGo\t{}\nYouTube\t{}\n", counts[0], counts[1]),
+        )
+    }
+
+    fn search_metrics(&mut self, command: &str) -> Result<(), String> {
+        if command == "stats-off" {
+            match std::fs::remove_file(&self.search_metrics_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        } else if command == "stats-on" && self.read_search_metrics()?.is_none() {
+            self.write_search_metrics([0, 0])?;
+        }
+        self.status = match self.read_search_metrics()? {
+            Some([web, video]) => {
+                format!("Lokale Suchstatistik · DuckDuckGo {web} · YouTube {video}")
+            }
+            None => "Suchstatistik aus · /statistik-an aktiviert sie lokal".into(),
+        };
+        self.refresh()
     }
 
     fn toggle_bookmark(&mut self) -> Result<(), String> {
@@ -921,7 +968,35 @@ impl Browser {
             Action::Link(number) => self.command(&format!("link:{number}")),
             Action::Address(address) => {
                 self.command("hide-hints")?;
-                self.command(&format!("open:{address}"))
+                let destination = parse_input(address)?;
+                let provider = if address.starts_with("yt ") {
+                    Some(1)
+                } else if !address.contains("://")
+                    && destination.host_str() == Some("html.duckduckgo.com")
+                    && destination.path() == "/html/"
+                    && destination
+                        .query_pairs()
+                        .any(|(key, value)| key == "q" && value == address)
+                {
+                    Some(0)
+                } else {
+                    None
+                };
+                if !allowed(&destination) {
+                    return Err("Diese Adresse kann Soryn nicht öffnen.".into());
+                }
+                if self.visit(destination) {
+                    self.show()?;
+                } else {
+                    self.reload()?;
+                }
+                if let Some(provider) = provider {
+                    if let Ok(Some(mut counts)) = self.read_search_metrics() {
+                        counts[provider] = counts[provider].saturating_add(1);
+                        let _ = self.write_search_metrics(counts);
+                    }
+                }
+                Ok(())
             }
             Action::Search(mode, query) => {
                 let Some((index, _)) = self.search_field(mode, query).into_iter().next() else {

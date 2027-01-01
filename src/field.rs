@@ -43,6 +43,9 @@ pub fn parse(input: &str) -> Action<'_> {
         "/vor" => Action::Command("forward"),
         "/laden" => Action::Command("reload"),
         "/merken" => Action::Command("mark"),
+        "/statistik" => Action::Command("stats"),
+        "/statistik-an" => Action::Command("stats-on"),
+        "/statistik-aus" => Action::Command("stats-off"),
         address => Action::Address(address),
     }
 }

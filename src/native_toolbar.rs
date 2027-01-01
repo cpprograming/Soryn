@@ -131,7 +131,12 @@ impl NativeToolbar {
         )?;
         let status = create("STATIC", "", 0, 0)?;
         for &(id, label, _) in BUTTONS {
-            create("BUTTON", label, id, WS_TABSTOP | BS_FLAT as u32)?;
+            let style = if matches!(id, 107 | 109 | 110) {
+                BS_OWNERDRAW
+            } else {
+                BS_FLAT
+            };
+            create("BUTTON", label, id, WS_TABSTOP | style as u32)?;
         }
 
         let backdrop = create("STATIC", "", 0, 0)?;
@@ -356,6 +361,7 @@ impl NativeToolbar {
         }
         if address_changed {
             self.state.update_panel();
+            unsafe { InvalidateRect(self.parent, std::ptr::null(), 1) };
         }
     }
 
@@ -508,6 +514,14 @@ impl State {
             let mut client = RECT::default();
             GetClientRect(self.parent, &mut client);
             let position_buttons = || {
+                if !self.field_open.get() {
+                    for button in [self.home, self.tab_button] {
+                        if IsWindowVisible(button) != 0 {
+                            ShowWindow(button, SW_HIDE);
+                        }
+                    }
+                    return;
+                }
                 let px = |value| physical(value, self.dpi.get());
                 let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
                 SetWindowPos(
@@ -883,7 +897,7 @@ unsafe extern "system" fn panel_proc(
                     DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             };
-            fill(&area, 0x00280d0f);
+            fill(&area, 0x00290e25);
             if tabs && count == 0 {
                 text(
                     "Keine Treffer",
@@ -891,7 +905,7 @@ unsafe extern "system" fn panel_proc(
                     area.right - px(10),
                     0,
                     px(40),
-                    0x00d9b0b3,
+                    0x00c5aacd,
                 );
             }
             if tabs {
@@ -911,7 +925,7 @@ unsafe extern "system" fn panel_proc(
                             area.right - px(12),
                             row_top,
                             row_top + px(25),
-                            0x00d9b0b3,
+                            0x00c5aacd,
                         );
                     }
                     for index in start..end {
@@ -927,16 +941,16 @@ unsafe extern "system" fn panel_proc(
                         fill(
                             &card,
                             if index == selected {
-                                0x006b2d33
+                                0x00513973
                             } else {
-                                0x0045171b
+                                0x00452640
                             },
                         );
                         let (tab, title, url, group) = &tab_rows[index];
                         let is_tab = state.mode.get() == Some('@');
                         let active = is_tab && *tab == state.active.get();
-                        let accent = 0x00d2ff4d;
-                        let group_color = [0x00ff5c7b, 0x00ffb43d, accent, 0x00708bff];
+                        let accent = 0x007e87ff;
+                        let group_color = [0x00a979d7, 0x00ffb43d, accent, 0x00708bff];
                         if *group != 0 {
                             fill(
                                 &RECT {
@@ -971,7 +985,7 @@ unsafe extern "system" fn panel_proc(
                             } else if *group != 0 {
                                 group_color[(*group as usize - 1) % group_color.len()]
                             } else {
-                                0x00d9b0b3
+                                0x00c5aacd
                             };
                             text(
                                 &label,
@@ -988,7 +1002,7 @@ unsafe extern "system" fn panel_proc(
                             right - px(8),
                             top + px(if is_tab { 26 } else { 9 }),
                             top + px(if is_tab { 52 } else { 42 }),
-                            0x00faffea,
+                            0x00f5efff,
                         );
                         text(
                             url,
@@ -996,7 +1010,7 @@ unsafe extern "system" fn panel_proc(
                             right - px(8),
                             top + px(if is_tab { 52 } else { 42 }),
                             card.bottom,
-                            0x00d9b0b3,
+                            0x00c5aacd,
                         );
                     }
                 }
@@ -1016,9 +1030,9 @@ unsafe extern "system" fn panel_proc(
                         SetDCPenColor(
                             dc,
                             if station.current {
-                                0x00d2ff4d
+                                0x007e87ff
                             } else {
-                                0x00ff5c7b
+                                0x00a979d7
                             },
                         );
                         MoveToEx(dc, from_x, from.top, null_mut());
@@ -1033,9 +1047,9 @@ unsafe extern "system" fn panel_proc(
                     fill(
                         &card,
                         if station.current {
-                            0x006b2d33
+                            0x00513973
                         } else {
-                            0x0045171b
+                            0x00452640
                         },
                     );
                     text(
@@ -1044,7 +1058,7 @@ unsafe extern "system" fn panel_proc(
                         card.right - px(6),
                         card.top,
                         card.bottom,
-                        0x00faffea,
+                        0x00f5efff,
                     );
                 }
                 text(
@@ -1053,7 +1067,7 @@ unsafe extern "system" fn panel_proc(
                     area.right - px(12),
                     px(91),
                     area.bottom,
-                    0x00d9b0b3,
+                    0x00c5aacd,
                 );
             }
             if !old.is_null() {
@@ -1096,7 +1110,17 @@ unsafe extern "system" fn parent_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
-    if msg == WM_DRAWITEM && lp != 0 && matches!(wp as u16, HOME | TAB_BUTTON) {
+    if msg == WM_ERASEBKGND && matches!(state.address.borrow().as_str(), "" | "about:blank") {
+        unsafe {
+            let mut area = RECT::default();
+            GetClientRect(hwnd, &mut area);
+            let dc = wp as HDC;
+            SetDCBrushColor(dc, 0x00290e25);
+            FillRect(dc, &area, GetStockObject(DC_BRUSH));
+        }
+        return 1;
+    }
+    if msg == WM_DRAWITEM && lp != 0 && matches!(wp as u16, HOME | TAB_BUTTON | 107 | 109 | 110) {
         let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
         let tabs = wp as u16 == TAB_BUTTON;
         let highlighted = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0
@@ -1104,7 +1128,13 @@ unsafe extern "system" fn parent_proc(
         let label = if tabs {
             format!("▣  Tabs · {}", state.labels.borrow().len())
         } else {
-            "⌂  Startseite".to_owned()
+            match wp as u16 {
+                107 => "Letzter Tab",
+                109 => "Alle Tabs",
+                110 => "Lesezeichen",
+                _ => "⌂  Startseite",
+            }
+            .to_owned()
         };
         let label = wide(&label);
         let mut rect = item.rcItem;
@@ -1112,7 +1142,7 @@ unsafe extern "system" fn parent_proc(
             let dc = item.hDC;
             let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, if highlighted { 0x00d2ff4d } else { 0x0045171b });
+            SetDCBrushColor(dc, if highlighted { 0x007e87ff } else { 0x00452640 });
             let radius = physical(12, state.dpi.get());
             RoundRect(
                 dc,
@@ -1128,7 +1158,7 @@ unsafe extern "system" fn parent_proc(
             let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0);
             let previous = SelectObject(dc, font as _);
             SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, if highlighted { 0x00280d0f } else { 0x00faffea });
+            SetTextColor(dc, if highlighted { 0x00290e25 } else { 0x00f5efff });
             DrawTextW(
                 dc,
                 label.as_ptr(),
@@ -1148,8 +1178,8 @@ unsafe extern "system" fn parent_proc(
         unsafe {
             let dc = wp as HDC;
             SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, 0x00faffea);
-            SetDCBrushColor(dc, 0x0045171b);
+            SetTextColor(dc, 0x00f5efff);
+            SetDCBrushColor(dc, 0x00452640);
             return GetStockObject(DC_BRUSH) as LRESULT;
         }
     }
