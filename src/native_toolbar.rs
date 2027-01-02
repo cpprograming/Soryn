@@ -1,6 +1,7 @@
 use crate::trail::Trail;
 use std::{
     cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     ptr::null_mut,
 };
@@ -74,6 +75,8 @@ struct State {
     field_open: Cell<bool>,
     trail: RefCell<Vec<TrailCard>>,
     tab_details: RefCell<Vec<(usize, String, String, u32)>>,
+    group_names: RefCell<BTreeMap<u32, String>>,
+    collapsed_groups: RefCell<BTreeSet<u32>>,
     send: Box<dyn Fn(String)>,
     updating: Cell<bool>,
     focus_order: Vec<HWND>,
@@ -193,6 +196,8 @@ impl NativeToolbar {
             field_open: Cell::new(false),
             trail: RefCell::new(Vec::new()),
             tab_details: RefCell::new(Vec::new()),
+            group_names: RefCell::new(BTreeMap::new()),
+            collapsed_groups: RefCell::new(BTreeSet::new()),
             send: Box::new(send),
             updating: Cell::new(false),
             focus_order: [0_usize, 1, 9, 10, 7, 8, 3, 4, 5, 6, 13, 14]
@@ -338,6 +343,13 @@ impl NativeToolbar {
         (self.state.mode.get() == Some('@')).then(|| edit_text(self.state.edit))
     }
 
+    pub fn set_group_names(&self, names: &BTreeMap<u32, String>) {
+        if *self.state.group_names.borrow() != *names {
+            self.state.group_names.borrow_mut().clone_from(names);
+            unsafe { InvalidateRect(self.state.panel, std::ptr::null(), 0) };
+        }
+    }
+
     pub fn raise(&self) {
         self.state.update_panel();
     }
@@ -435,6 +447,7 @@ impl NativeToolbar {
             {
                 select(self.state.list, index);
             }
+            self.state.keep_selection_visible();
         }
         let notice = if prefix == "tab" && input.trim() == "@" {
             format!("Tabs · {} offen", hits.len())
@@ -495,6 +508,33 @@ impl NativeToolbar {
 }
 
 impl State {
+    fn group_is_collapsed(&self, group: u32) -> bool {
+        group != 0 && self.collapsed_groups.borrow().contains(&group)
+    }
+
+    fn full_tab_overview(&self) -> bool {
+        self.mode.get() == Some('@') && edit_text(self.edit).trim() == "@"
+    }
+
+    fn keep_selection_visible(&self) {
+        let rows = self.tab_details.borrow();
+        let selected = self.selected_row();
+        if rows
+            .get(selected)
+            .is_some_and(|row| !self.group_is_collapsed(row.3))
+        {
+            return;
+        }
+        let next = (selected..rows.len())
+            .chain((0..selected.min(rows.len())).rev())
+            .find(|&index| !self.group_is_collapsed(rows[index].3));
+        if let Some(index) = next {
+            select(self.list, index);
+        } else {
+            unsafe { SendMessageW(self.list, CB_SETCURSEL, usize::MAX, 0) };
+        }
+    }
+
     fn open_tabs(&self) {
         self.field_open.set(true);
         self.set_edit("@");
@@ -914,6 +954,7 @@ unsafe extern "system" fn panel_proc(
         };
         let count = if tabs { tab_rows.len() } else { trail.len() };
         let grouped = state.mode.get() == Some('@');
+        let collapsible = grouped && state.full_tab_overview();
         let heading_width = if grouped {
             px(160).min(area.right / 4)
         } else {
@@ -933,12 +974,16 @@ unsafe extern "system" fn panel_proc(
             } else {
                 count - start
             };
-            for offset in (0..run).step_by(columns) {
-                rows.push((
-                    start + offset,
-                    (start + offset + columns).min(start + run),
-                    grouped.then_some(group),
-                ));
+            if collapsible && state.group_is_collapsed(group) {
+                rows.push((start, start, Some(group)));
+            } else {
+                for offset in (0..run).step_by(columns) {
+                    rows.push((
+                        start + offset,
+                        (start + offset + columns).min(start + run),
+                        grouped.then_some(group),
+                    ));
+                }
             }
             start += run;
         }
@@ -1019,6 +1064,22 @@ unsafe extern "system" fn panel_proc(
             }
             let row = ((lp >> 16) as i16 as i32 / height).max(0) as usize;
             let x = lp as i16 as i32 - heading_width;
+            if collapsible && x < 0 && row < visible {
+                if let Some(&(_, _, Some(group))) = rows.get(first + row) {
+                    if group != 0 {
+                        drop(tab_rows);
+                        drop(trail);
+                        let mut collapsed = state.collapsed_groups.borrow_mut();
+                        if !collapsed.remove(&group) {
+                            collapsed.insert(group);
+                        }
+                        drop(collapsed);
+                        state.keep_selection_visible();
+                        state.update_panel();
+                        return 0;
+                    }
+                }
+            }
             let column = (x / cell_width.max(1)).max(0) as usize;
             let command = rows.get(first + row).and_then(|&(start, end, _)| {
                 let y = (lp >> 16) as i16 as i32 % height;
@@ -1126,11 +1187,26 @@ unsafe extern "system" fn panel_proc(
                             0x00391a33,
                         );
                         if previous_group != heading {
-                            let label = if group == 0 {
+                            let mut label = if group == 0 {
                                 "Einzelne Tabs".into()
                             } else {
-                                format!("Gruppe {group}")
+                                state
+                                    .group_names
+                                    .borrow()
+                                    .get(&group)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("Gruppe {group}"))
                             };
+                            if collapsible && group != 0 {
+                                label.insert_str(
+                                    0,
+                                    if state.group_is_collapsed(group) {
+                                        "▸  "
+                                    } else {
+                                        "▾  "
+                                    },
+                                );
+                            }
                             text(
                                 &label,
                                 px(20),
@@ -1523,9 +1599,16 @@ unsafe extern "system" fn parent_proc(
         && matches!(wp as u16, HOME | TAB_BUTTON | 103 | 107 | 109 | 110)
     {
         let item = unsafe { &*(lp as *const DRAWITEMSTRUCT) };
-        let tabs = wp as u16 == TAB_BUTTON;
-        let highlighted = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0
-            || (tabs && state.mode.get() == Some('@'));
+        let id = wp as u16;
+        let tabs = id == TAB_BUTTON;
+        let current = match id {
+            HOME => state.is_start(),
+            TAB_BUTTON | 109 => state.mode.get() == Some('@'),
+            110 => state.mode.get() == Some('#'),
+            103 => state.mode.get() == Some('~') && edit_text(state.edit) == "/suche",
+            _ => false,
+        };
+        let highlighted = item.itemState & (ODS_FOCUS | ODS_SELECTED) != 0 || current;
         let label = if tabs {
             format!("▣  Tabs · {}", state.labels.borrow().len())
         } else {
@@ -1759,6 +1842,9 @@ unsafe extern "system" fn control_proc(
         if key == VK_RETURN {
             let input = edit_text(state.edit);
             let choice = state.mode.get().and_then(|_| state.selected());
+            if state.full_tab_overview() && choice.is_none() {
+                return 0;
+            }
             state.show_tabs();
             if !input.trim().starts_with('/') {
                 unsafe {
@@ -1775,6 +1861,23 @@ unsafe extern "system" fn control_proc(
             || (matches!(key, VK_LEFT | VK_RIGHT)
                 && matches!(edit_text(state.edit).trim(), "@" | "#"));
         if grid_direction && state.mode.get().is_some() {
+            if state.full_tab_overview() {
+                let rows = state.tab_details.borrow();
+                let current = state.selected_row();
+                let next = if matches!(key, VK_UP | VK_LEFT) {
+                    (0..current)
+                        .rev()
+                        .find(|&index| !state.group_is_collapsed(rows[index].3))
+                } else {
+                    (current + 1..rows.len())
+                        .find(|&index| !state.group_is_collapsed(rows[index].3))
+                };
+                if let Some(index) = next {
+                    select(state.list, index);
+                    state.update_panel();
+                }
+                return 0;
+            }
             let n = state.choices.borrow().len();
             if n > 0 {
                 let mut area = RECT::default();

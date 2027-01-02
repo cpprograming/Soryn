@@ -39,6 +39,11 @@ die Webseite verfügbar. **Strg+T** öffnet einen neuen Tab,
 den zuletzt geschlossenen Tab dieser Sitzung erneut. Die Kartenansicht
 beginnt beim aktiven Tab. Zusammengehörige Karten stehen in
 horizontalen Reihen mit der Gruppenüberschrift links.
+Mit `/gruppe Recherche` benennst du die Gruppe des aktiven Tabs oder
+legst für einen einzelnen Tab eine Gruppe an. Der Name bleibt beim
+Neustart erhalten und lässt sich mit `@Recherche` suchen.
+Ein Klick auf die Gruppenüberschrift klappt die Karten ein oder aus.
+Die Suche zeigt auch Treffer aus eingeklappten Gruppen.
 Bei breitem Fenster bleibt die Navigation daneben sichtbar.
 Im Feld filtert `@Suchbegriff`
 die Tabs nach Titel oder Adresse. Die Pfeiltasten wählen eine Karte,

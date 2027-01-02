@@ -2,6 +2,7 @@
 //! Adressen, Titeln und Scrollpositionen und kosten deshalb fast nichts.
 
 use crate::trail::Trail;
+use std::collections::BTreeMap;
 use url::Url;
 
 pub struct Tab {
@@ -35,6 +36,7 @@ pub struct Tabs {
     list: Vec<Tab>,
     active: usize,
     closed: Vec<(usize, Tab, bool)>,
+    group_names: BTreeMap<u32, String>,
 }
 
 impl Default for Tabs {
@@ -43,6 +45,7 @@ impl Default for Tabs {
             list: vec![Tab::new(Trail::default())],
             active: 0,
             closed: Vec::new(),
+            group_names: BTreeMap::new(),
         }
     }
 }
@@ -103,13 +106,33 @@ impl Tabs {
     /// Im Hintergrund, in derselben Gruppe wie die Seite, von der er stammt.
     pub fn add_behind(&mut self, trail: Trail) {
         if self.list[self.active].group == 0 {
-            let used = self.list.iter().map(|t| t.group).max().unwrap_or(0);
-            self.list[self.active].group = used + 1;
+            self.list[self.active].group = self.next_group();
         }
         let at = self.group_end();
         let mut tab = Tab::new(trail);
         tab.group = self.list[self.active].group;
         self.list.insert(at, tab);
+    }
+
+    fn next_group(&self) -> u32 {
+        (1..=u32::MAX)
+            .find(|group| {
+                !self.group_names.contains_key(group)
+                    && !self.list.iter().any(|tab| tab.group == *group)
+                    && !self.closed.iter().any(|(_, tab, _)| tab.group == *group)
+            })
+            .expect("available tab group")
+    }
+
+    pub fn rename_active_group(&mut self, name: String) {
+        if self.list[self.active].group == 0 {
+            self.list[self.active].group = self.next_group();
+        }
+        self.group_names.insert(self.list[self.active].group, name);
+    }
+
+    pub fn group_names(&self) -> &BTreeMap<u32, String> {
+        &self.group_names
     }
 
     pub fn switch(&mut self, index: usize) -> bool {
@@ -221,12 +244,25 @@ impl Tabs {
                 clean(&tab.line)
             ));
         }
+        for (group, name) in &self.group_names {
+            if self.list.iter().any(|tab| tab.group == *group) {
+                out.push_str(&format!("group\t{group}\t{}\n", clean(name)));
+            }
+        }
         out
     }
 
     pub fn restore(text: &str) -> Option<Tabs> {
         let mut lines = text.lines();
         let active: usize = lines.next()?.parse().ok()?;
+        let group_names = lines
+            .clone()
+            .filter_map(|line| {
+                let (id, name) = line.strip_prefix("group\t")?.split_once('\t')?;
+                let id = id.parse::<u32>().ok()?;
+                (id != 0 && !name.is_empty()).then(|| (id, name.to_owned()))
+            })
+            .collect();
         let list: Vec<Tab> = lines
             .filter_map(|line| {
                 let mut parts = line.split('\t');
@@ -251,6 +287,7 @@ impl Tabs {
             active: active.min(list.len() - 1),
             list,
             closed: Vec::new(),
+            group_names,
         })
     }
 }
@@ -258,6 +295,17 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_group_name_survives_session_restore() {
+        let mut tabs = Tabs::default();
+        tabs.rename_active_group("Recherche".into());
+        tabs.add_behind(tab("/quelle", "Quelle"));
+        let group = tabs.get(0).unwrap().group;
+        let restored = Tabs::restore(&tabs.save()).unwrap();
+        assert_eq!(restored.get(1).unwrap().group, group);
+        assert_eq!(restored.group_names().get(&group).unwrap(), "Recherche");
+    }
 
     fn tab(path: &str, title: &str) -> Trail {
         let mut trail = Trail::default();

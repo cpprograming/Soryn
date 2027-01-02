@@ -908,8 +908,13 @@ impl Browser {
                         .current_title()
                         .or_else(|| url.and_then(Url::host_str))
                         .unwrap_or("Neuer Tab");
+                    let address = url.map_or("", Url::as_str);
+                    let searchable = self.tabs.group_names().get(&tab.group).map_or_else(
+                        || std::borrow::Cow::Borrowed(address),
+                        |group| std::borrow::Cow::Owned(format!("{address} {group}")),
+                    );
                     query
-                        .matches(index, label, url.map_or("", Url::as_str))
+                        .matches(index, label, &searchable)
                         .then_some((index, label))
                 })
                 .take(50)
@@ -1039,6 +1044,17 @@ impl Browser {
 
     fn submit_field(&mut self, input: &str) -> Result<(), String> {
         match field::parse(input) {
+            Action::GroupName(name) => {
+                let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+                if name.is_empty() || name.chars().count() > 40 {
+                    self.status = "Gruppenname eingeben: /gruppe Name (max. 40 Zeichen)".into();
+                } else {
+                    self.tabs.rename_active_group(name.clone());
+                    self.save()?;
+                    self.status = format!("Tabgruppe: {name}");
+                }
+                self.refresh()
+            }
             Action::Nothing => Ok(()),
             Action::Help => {
                 self.status = "← → Spur · ↑ ↓ Abzweig · @ Tabs · # Lesezeichen · /merken".into();
@@ -1108,6 +1124,7 @@ impl Browser {
                     .filter_map(|index| label(index).map(|(name, _)| name))
                     .collect();
                 toolbar.render(&labels, active, address, &self.status, marked);
+                toolbar.set_group_names(self.tabs.group_names());
                 toolbar.render_trail(self.tabs.trail());
                 Ok(())
             }

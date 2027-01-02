@@ -7,6 +7,7 @@ pub enum SearchMode {
 pub enum Action<'a> {
     Nothing,
     Help,
+    GroupName(&'a str),
     Command(&'static str),
     Link(u8),
     Search(SearchMode, &'a str),
@@ -28,6 +29,12 @@ pub fn parse(input: &str) -> Action<'_> {
     let input = input.trim();
     if let Some((mode, query)) = search_input(input) {
         return Action::Search(mode, query);
+    }
+    if input == "/gruppe" {
+        return Action::GroupName("");
+    }
+    if let Some(name) = input.strip_prefix("/gruppe ") {
+        return Action::GroupName(name.trim());
     }
     if input.bytes().all(|byte| byte.is_ascii_digit()) {
         if let Ok(number @ 1..=30) = input.parse::<u8>() {
